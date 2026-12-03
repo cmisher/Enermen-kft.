@@ -112,6 +112,7 @@ func (s *Server) routes() {
 	m.HandleFunc("DELETE /api/punches/{id}", s.auth(s.handleDeletePunch))
 
 	m.HandleFunc("GET /api/export.csv", s.auth(s.handleExportCSV))
+	m.HandleFunc("GET /api/export.xlsx", s.auth(s.handleExportXLSX))
 
 	if s.cfg.Static != nil {
 		m.Handle("GET /", http.FileServer(http.FS(s.cfg.Static)))

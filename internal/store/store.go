@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS projects (
 	name TEXT NOT NULL,
 	client TEXT NOT NULL DEFAULT '',
 	address TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS project_aliases (
@@ -125,7 +126,37 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("séma: %w", err)
 	}
+	if err := addColumnIfMissing(db, "projects", "status", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migráció: %w", err)
+	}
 	return &Store{DB: db}, nil
+}
+
+func addColumnIfMissing(db *sql.DB, table, col, def string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	has := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == col {
+			has = true
+		}
+	}
+	rows.Close()
+	if has {
+		return nil
+	}
+	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + col + " " + def)
+	return err
 }
 
 func (s *Store) Close() error { return s.DB.Close() }

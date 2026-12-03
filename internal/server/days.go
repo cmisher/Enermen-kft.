@@ -128,6 +128,11 @@ func (s *Server) monthDays(month string, userID int64) ([]DayView, []userTotals,
 	if !ok {
 		return nil, nil, errBadMonth
 	}
+	return s.rangeDays(from, to, userID)
+}
+
+// rangeDays is monthDays for any inclusive date range.
+func (s *Server) rangeDays(from, to string, userID int64) ([]DayView, []userTotals, error) {
 	c, err := s.newDayCtx()
 	if err != nil {
 		return nil, nil, err

@@ -13,6 +13,7 @@ type Project struct {
 	Name    string   `json:"name"`
 	Client  string   `json:"client"`
 	Address string   `json:"address"`
+	Status  string   `json:"status"`
 	Aliases []string `json:"aliases"`
 }
 
@@ -21,6 +22,10 @@ func CreateProject(q Querier, name, client, address string) (*Project, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, errors.New("a projekt neve kötelező")
+	}
+	var exists int
+	if err := q.QueryRow("SELECT COUNT(*) FROM project_aliases WHERE alias_key=?", parser.Key(name)).Scan(&exists); err == nil && exists > 0 {
+		return nil, errors.New("már van ilyen nevű vagy aliasú projekt")
 	}
 	res, err := q.Exec("INSERT INTO projects(name, client, address, created_at) VALUES(?,?,?,?)", name, strings.TrimSpace(client), strings.TrimSpace(address), now())
 	if err != nil {
@@ -42,7 +47,7 @@ func AddAlias(q Querier, projectID int64, alias string) {
 }
 
 func (s *Store) ListProjects() ([]Project, error) {
-	rows, err := s.DB.Query("SELECT id, name, client, address FROM projects ORDER BY name COLLATE NOCASE")
+	rows, err := s.DB.Query("SELECT id, name, client, address, status FROM projects ORDER BY name COLLATE NOCASE")
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +55,7 @@ func (s *Store) ListProjects() ([]Project, error) {
 	idx := map[int64]int{}
 	for rows.Next() {
 		var p Project
-		if err := rows.Scan(&p.ID, &p.Name, &p.Client, &p.Address); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Client, &p.Address, &p.Status); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -79,15 +84,15 @@ func (s *Store) ListProjects() ([]Project, error) {
 
 func (s *Store) ProjectByID(id int64) (*Project, error) {
 	var p Project
-	err := s.DB.QueryRow("SELECT id, name, client, address FROM projects WHERE id=?", id).Scan(&p.ID, &p.Name, &p.Client, &p.Address)
+	err := s.DB.QueryRow("SELECT id, name, client, address, status FROM projects WHERE id=?", id).Scan(&p.ID, &p.Name, &p.Client, &p.Address, &p.Status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return &p, err
 }
 
-// UpdateProject replaces name, client, address and the alias list.
-func (s *Store) UpdateProject(id int64, name, client, address string, aliases []string) error {
+// UpdateProject replaces name, client, address, status and the alias list.
+func (s *Store) UpdateProject(id int64, name, client, address, status string, aliases []string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return errors.New("a projekt neve kötelező")
@@ -95,7 +100,7 @@ func (s *Store) UpdateProject(id int64, name, client, address string, aliases []
 	if _, err := s.ProjectByID(id); err != nil {
 		return err
 	}
-	res, err := s.DB.Exec("UPDATE projects SET name=?, client=?, address=? WHERE id=?", name, strings.TrimSpace(client), strings.TrimSpace(address), id)
+	res, err := s.DB.Exec("UPDATE projects SET name=?, client=?, address=?, status=? WHERE id=?", name, strings.TrimSpace(client), strings.TrimSpace(address), strings.TrimSpace(status), id)
 	if err != nil {
 		return err
 	}

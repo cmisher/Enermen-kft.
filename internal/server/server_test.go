@@ -217,6 +217,49 @@ func TestFullFlowGoldSample(t *testing.T) {
 	}
 }
 
+func TestExportMatchesRealSheetLayout(t *testing.T) {
+	c, st := setup(t)
+	login(c, st, "pista", false)
+	_, p, _ := c.do("POST", "/api/projects", map[string]string{"name": "Karakás Csaba"})
+	pid := int(p["id"].(float64))
+	if code, _, _ := c.do("POST", "/api/projects", map[string]string{"name": "karakas  csaba"}); code != 400 {
+		t.Errorf("duplicate project accepted: %d", code)
+	}
+	c.do("PUT", "/api/projects/"+itoa(int64(pid)), map[string]any{"name": "Karakás Csaba", "status": "kész", "aliases": []string{}})
+	c.do("POST", "/api/orders", map[string]any{"project_id": pid, "text": "40 wago, 4db kötődoboz", "date": "2026-01-10"})
+	paste := "Karakás Csaba\n2026.01.14. Padló körök bekötése\n\n2026.01.15. Hőszív. bekötése\nanyag: 8db wago, 1db slim relé\ntúlóra 1,5"
+	_, pv, _ := c.do("POST", "/api/entries/preview", map[string]any{"text": paste, "date": "2026-01-20"})
+	var save []map[string]any
+	for _, b := range pv["blocks"].([]any) {
+		bm := b.(map[string]any)
+		save = append(save, map[string]any{"project_id": pid, "site_line": bm["site_line"], "date": bm["date"], "day_part": bm["day_part"],
+			"description": bm["description"], "overtime_min": bm["overtime_min"], "materials": bm["materials"], "raw": bm["raw"]})
+	}
+	if code, m, _ := c.do("POST", "/api/entries", map[string]any{"blocks": save}); code != 201 {
+		t.Fatalf("save %d %v", code, m)
+	}
+	code, _, csv := c.do("GET", "/api/export.csv?month=2026-01", nil)
+	if code != 200 {
+		t.Fatal(code)
+	}
+	lines := strings.Split(strings.TrimSpace(strings.TrimPrefix(string(csv), "\xEF\xBB\xBF")), "\n")
+	want := []string{
+		"Dátum;Elvégzett munka;Anyagok;Túlóra",
+		"Karakás Csaba;kész;4db kötődoboz, 40db wago;",
+		"2026.01.14.;Padló körök bekötése;;",
+		"2026.01.15.;Hőszív. bekötése;8db wago, 1db slim relé;1,5 óra",
+	}
+	for i, w := range want {
+		if i >= len(lines) || strings.TrimSpace(lines[i]) != w {
+			t.Errorf("line %d = %q, want %q\nfull:\n%s", i, lines[i], w, csv)
+		}
+	}
+	code, _, x := c.do("GET", "/api/export.xlsx?month=2026-01", nil)
+	if code != 200 || len(x) < 100 || string(x[:2]) != "PK" {
+		t.Errorf("xlsx = %d len %d", code, len(x))
+	}
+}
+
 func TestUseWithoutOrderIsSavedButFlagged(t *testing.T) {
 	c, st := setup(t)
 	login(c, st, "pista", false)

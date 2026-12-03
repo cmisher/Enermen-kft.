@@ -226,12 +226,13 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		Name    string   `json:"name"`
 		Client  string   `json:"client"`
 		Address string   `json:"address"`
+		Status  string   `json:"status"`
 		Aliases []string `json:"aliases"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	if err := s.st.UpdateProject(id, in.Name, in.Client, in.Address, in.Aliases); err != nil {
+	if err := s.st.UpdateProject(id, in.Name, in.Client, in.Address, in.Status, in.Aliases); err != nil {
 		if err == store.ErrNotFound {
 			serverErr(w, err)
 			return

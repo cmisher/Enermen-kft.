@@ -1,0 +1,110 @@
+# Enermen munkalap
+
+Browser-based work log for Enermen Kft.: paste a day of work in Hungarian, get it parsed into project blocks, track materials per project, compute overtime, and export to Excel in the layout of the real work sheet.
+
+Single Go binary, SQLite file, no external services. The UI is Hungarian only. Documentation is in English.
+
+## Run
+
+Requirements: Go 1.22+ (nothing else, the SQLite driver is pure Go, no CGO).
+
+```bash
+go build -o bin/enermen-munkalap .
+
+# first start: create the first admin through env vars (only used while there are no users)
+ENERMEN_ADMIN_USER=pista ENERMEN_ADMIN_PASSWORD='change-me-please' ./bin/enermen-munkalap serve
+# open http://127.0.0.1:8080
+```
+
+More users: log in as admin, Beállítások, Felhasználók. Or from the command line:
+
+```bash
+ENERMEN_PASSWORD='secret123' ./bin/enermen-munkalap adduser -user geza -name "Kis Géza"     # add -admin for admins
+./bin/enermen-munkalap passwd -user geza            # reads the password from stdin
+./bin/enermen-munkalap backup -to /var/backups/munkalap-$(date +%F).db
+```
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `ENERMEN_DB` | `data/munkalap.db` | SQLite file (WAL mode) |
+| `ENERMEN_ADDR` | `127.0.0.1:8080` | listen address |
+| `ENERMEN_TZ` | `Europe/Budapest` | time zone for dates, weekends, punches |
+| `ENERMEN_SECURE_COOKIE` | off | set to `1` behind HTTPS so the session cookie is `Secure` |
+| `ENERMEN_ADMIN_USER`, `ENERMEN_ADMIN_PASSWORD` | unset | bootstrap admin, used only when the user table is empty |
+
+Tests: `go vet ./... && go test ./...`
+
+### Deploy on a small VPS
+
+1. Build on the server or cross-compile: `GOOS=linux GOARCH=amd64 go build -o enermen-munkalap .`
+2. Run it as a systemd service bound to `127.0.0.1:8080` with `ENERMEN_SECURE_COOKIE=1`, a dedicated user, and `ENERMEN_DB=/var/lib/enermen/munkalap.db`.
+3. Put a TLS reverse proxy in front, e.g. Caddy: `munkalap.example.hu { reverse_proxy 127.0.0.1:8080 }`.
+4. Schedule `backup -to ...` (it uses `VACUUM INTO`, safe while running) and copy the file off the machine.
+
+The app sets `HttpOnly` + `SameSite=Lax` session cookies (only a SHA-256 of the token is stored, 30 day lifetime), checks the `Origin` header on all mutating requests, throttles logins (5 failures lock the IP+user pair for a minute), and ships a strict CSP (no inline scripts).
+
+## Entering a day
+
+Paste any number of site blocks. `de.` / `du.` are optional labels.
+
+```
+Somossy Gábor Németh András u.20
+2026.12.02. de. Projekt átadása, végső simítások, kazán nyitószelep beállítása.
+
+Tiszaparti Apartman
+2026.12.02. du. Vezérlés állapotának felmérése, hibák keresése
+túlóra 4
+
+anyag: 3db ds18b20
+```
+
+Rules (deterministic, no LLM involved):
+
+- A **site line** is a text line directly followed (blank lines skipped) by a **date line** `yyyy.mm.dd.` (also `-`, `/`; optional `de.`/`du.`; then the description). A date line without a site line inherits the previous block's site.
+- `túlóra N` or `túlóra N óra` attaches to the block above, also after a blank line. Decimal comma is fine.
+- `anyag: 3db ds18b20, 5m kábel` attaches to the block above. Units are normalised (`db`, `m`, `kg`, ...). A missing unit means `db` with a warning, a missing quantity skips the item with a warning.
+- No dates at all: blank-line separated groups, first line is the site, the date picker value is used.
+- Rows pasted from Excel (tab separated: date, work, materials, `1,5 óra`) and the pasted header row are understood.
+- The preview shows every block before saving: project match (exact alias, fuzzy match flagged for confirmation, or "new project"), editable fields, material balance after this use, and the day's overtime result. Ctrl+Enter saves. Saving teaches the site line as an alias of the chosen project.
+
+## Materials
+
+Per project the app derives `balance = ordered − used` per (material, unit). Orders are entered on the Anyag tab (`10db ds18b20, 5m kábel`, or the quick form `rendelés: Projekt: 10db x`). An `anyag:` use is always saved, but flagged when it has no order (`nincs rendelés`), exceeds stock (`nincs fedezet`) or uses another unit (`mértékegység eltérés`).
+
+## Overtime
+
+Resolved per person and day, first match wins:
+
+1. Manual overtime (UI day override, else the sum of `túlóra` in the entries). Always wins, fully trusted.
+2. Manual daily hours (UI). Fully trusted; overtime is computed from the hours as typed, no rest is added.
+3. Punches (Munkaidő tab; per-user setting): start / pause / continue / stop timestamps. Open punches never invent a duration; the day is flagged as unresolved.
+4. Otherwise a weekend or holiday says "hours needed" and a workday says "no data".
+
+Rules: a normal day is 8 hours. Weekends and public holidays count entirely as overtime (holidays treated like weekends, still an open assumption). Required rest: 5 minutes per completed 2 hours, up to 20 minutes at 8 hours; 20 minutes through 9 hours; 45 minutes above 9 hours. Pause/continue pairs count as rest taken. Missing rest becomes overtime on workdays only when punches measured the day. Fixed Hungarian holidays and Easter-based ones are built in; admins add moved working days and bridge days by hand.
+
+## Export
+
+Month tab: Excel (`/api/export.xlsx`) and CSV (`/api/export.csv`), filtered by `month=YYYY-MM` or `from`/`to`, `user=me|all|<id>`, `project=<id>`.
+
+The first sheet follows the real work sheet: columns **Dátum | Elvégzett munka | Anyagok | Túlóra**. Each project starts with a header row (project name, status, ordered materials), followed by its dated rows, and a blank row. Overtime sits on the first row of the person-day (`1,5 óra`), or on the entry itself when it was typed per block. With `user=all` a fifth column **Munkatárs** is added. Extra sheets: *Napi összesítő* (per-day hours, overtime, rest, calculation basis and explanation) and *Anyagmérleg*.
+
+CSV: UTF-8 with BOM, `;` separated. `kind=days` gives the day summary, `kind=flat` a flat entry table.
+
+## Layout
+
+```
+main.go                    commands: serve, adduser, passwd, backup
+internal/parser            Hungarian block parser, materials, folding/matching helpers
+internal/overtime          rest rules, punch pairing, holidays, day resolution
+internal/store             SQLite schema and queries
+internal/server            HTTP API, auth, export
+internal/xlsx              minimal dependency-free .xlsx writer
+web/static                 UI (index.html, app.js, style.css, logo), embedded in the binary
+```
+
+## Not done yet
+
+- LLM fallback for blocks the parser cannot read (the parser is deterministic and warns instead).
+- Confirmation of the open assumptions: holidays as weekends, bridge/moved days, Dec 24.
+- Importing the old Excel history. Brand-template styling beyond the built-in colours.
+- Password reset by e-mail; admin recovery is via `passwd` on the server.

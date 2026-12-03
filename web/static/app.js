@@ -1,0 +1,666 @@
+"use strict";
+
+// ---------- helpers ----------
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else if (k === "value") el.value = v;
+    else if (k === "checked" || k === "disabled" || k === "selected" || k === "readonly") el[k] = !!v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+for (const name of ["append", "replaceChildren"]) {
+  const orig = Element.prototype[name];
+  Element.prototype[name] = function (...nodes) {
+    return orig.apply(this, nodes.flat(Infinity).filter((n) => n !== null && n !== undefined && n !== false));
+  };
+}
+
+class ApiError extends Error {
+  constructor(status, msg) { super(msg); this.status = status; }
+}
+
+async function api(method, path, body) {
+  const res = await fetch("/api" + path, {
+    method,
+    headers: body !== undefined ? { "Content-Type": "application/json" } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    credentials: "same-origin",
+  });
+  let data = null;
+  try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (!res.ok) {
+    if (res.status === 401 && path !== "/login") { state.user = null; render(); }
+    throw new ApiError(res.status, (data && data.error) || res.statusText);
+  }
+  return data;
+}
+
+const pad = (n) => String(n).padStart(2, "0");
+function todayStr() { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function monthStr() { return todayStr().slice(0, 7); }
+
+function fmtMin(m) {
+  if (m === null || m === undefined) return "—";
+  if (m === 0) return "0";
+  const hh = Math.floor(m / 60), mm = m % 60;
+  return hh ? (mm ? `${hh} ó ${mm} p` : `${hh} ó`) : `${mm} p`;
+}
+function fmtHours(m) {
+  if (m === null || m === undefined) return "";
+  return (Math.round(m / 60 * 100) / 100).toString().replace(".", ",");
+}
+function parseHours(s) {
+  s = (s || "").trim().replace(",", ".");
+  if (s === "") return null;
+  const t = s.match(/^(\d+):(\d{1,2})$/);
+  if (t) return parseInt(t[1], 10) * 60 + parseInt(t[2], 10);
+  const f = parseFloat(s);
+  if (isNaN(f) || f < 0 || f > 24) return NaN;
+  return Math.round(f * 60);
+}
+function fmtQty(q) { return String(Math.round(q * 1000) / 1000).replace(".", ","); }
+function dateHu(d) { return d.replaceAll("-", ".") + "."; }
+
+function msg(kind, text) { return h("div", { class: "msg " + kind }, text); }
+function flagLabel(f) { return f.replaceAll("_", " "); }
+
+const state = {
+  user: null, tab: "naplo", projects: [], users: [],
+  month: monthStr(), monthUser: "me", expanded: new Set(),
+  entryDate: todayStr(), entryText: "", preview: null, notice: null, saving: false,
+  punchDate: todayStr(), orderProject: "", balanceProject: "",
+  recentEdit: null,
+};
+
+async function loadProjects() { state.projects = (await api("GET", "/projects")) || []; }
+async function loadUsers() { state.users = (await api("GET", "/users")) || []; }
+
+// ---------- shell ----------
+const app = document.getElementById("app");
+
+async function boot() {
+  try { state.user = await api("GET", "/me"); } catch (_) { state.user = null; }
+  if (state.user) { await Promise.all([loadProjects(), loadUsers()]); }
+  render();
+}
+
+function render() {
+  app.replaceChildren(state.user ? shell() : loginView());
+  if (state.user) renderTab();
+}
+
+function loginView() {
+  const err = h("div");
+  const user = h("input", { type: "text", autocomplete: "username", autocapitalize: "none", required: true, autofocus: true });
+  const pass = h("input", { type: "password", autocomplete: "current-password", required: true });
+  const form = h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      err.replaceChildren();
+      try {
+        state.user = await api("POST", "/login", { username: user.value, password: pass.value });
+        await Promise.all([loadProjects(), loadUsers()]);
+        render();
+      } catch (ex) { err.replaceChildren(msg("err", ex.message)); pass.value = ""; }
+    },
+  },
+    h("label", {}, "Felhasználónév", user),
+    h("label", {}, "Jelszó", pass),
+    err,
+    h("button", { class: "btn", type: "submit" }, "Belépés"));
+  return h("div", { class: "login-wrap" },
+    h("div", { class: "login-card" },
+      h("div", { class: "brand" }, h("img", { src: "enermen-logo.png", alt: "Enermen Kft." })),
+      h("h2", {}, "Munkalap"),
+      h("p", { class: "muted small" }, "Jelentkezz be egyszer, a munkamenet megmarad."),
+      form));
+}
+
+const TABS = [
+  ["naplo", "Napló"], ["honap", "Hónap"], ["anyag", "Anyag"], ["munkaido", "Munkaidő"],
+  ["projektek", "Projektek"], ["beallitasok", "Beállítások"],
+];
+
+function shell() {
+  return h("div", {},
+    h("header", { class: "top" },
+      h("img", { class: "logo", src: "enermen-logo.png", alt: "Enermen Kft." }),
+      h("div", { class: "who" }, state.user.display_name,
+        h("button", { class: "btn small ghost", onclick: async () => { await api("POST", "/logout", {}); state.user = null; render(); } }, "Kilépés"))),
+    h("nav", { class: "tabs" }, TABS.map(([id, label]) =>
+      h("button", { class: state.tab === id ? "active" : "", onclick: () => { state.tab = id; render(); } }, label))),
+    h("main", { id: "main" }));
+}
+
+function renderTab() {
+  const main = document.getElementById("main");
+  const views = { naplo: viewNaplo, honap: viewHonap, anyag: viewAnyag, munkaido: viewMunkaido, projektek: viewProjektek, beallitasok: viewBeallitasok };
+  main.replaceChildren(h("p", { class: "muted" }, "Betöltés…"));
+  views[state.tab](main).catch((ex) => main.replaceChildren(msg("err", ex.message)));
+}
+
+// ---------- block editor (preview cards and entry editing) ----------
+function projectSelect(block, opts) {
+  const sel = h("select", { "aria-label": "Projekt" });
+  if (opts.allowNew) sel.append(h("option", { value: "new" }, "Új projekt: " + (block.site_line || "(név megadása)")));
+  if (!opts.allowNew || !block.project) sel.append(h("option", { value: "" }, "— válassz —"));
+  for (const p of state.projects) sel.append(h("option", { value: p.id }, p.name));
+  const cur = block.project_id || (block.project && block.project.id) || "";
+  sel.value = block.new_project && opts.allowNew ? "new" : String(cur);
+  if (sel.value !== (block.new_project && opts.allowNew ? "new" : String(cur))) sel.value = "";
+  sel.addEventListener("change", () => {
+    if (sel.value === "new") { block.project_id = 0; block.new_project = true; block.project = null; }
+    else { block.new_project = false; block.project_id = parseInt(sel.value || "0", 10) || 0; block.project = block.project_id ? { id: block.project_id } : null; }
+    opts.onChange && opts.onChange();
+  });
+  return sel;
+}
+
+function blockEditor(block, opts) {
+  const warnBox = block.warnings && block.warnings.length ? block.warnings.map((w) => msg("warn", w)) : [];
+  const otInput = h("input", { type: "text", inputmode: "decimal", placeholder: "pl. 1,5", value: block.overtime_min != null ? fmtHours(block.overtime_min) : "", "aria-label": "Túlóra (óra)" });
+  otInput.addEventListener("input", () => {
+    const v = parseHours(otInput.value);
+    block.overtime_min = v === null || isNaN(v) ? null : v;
+    otInput.style.borderColor = isNaN(v) ? "var(--red)" : "";
+  });
+  const desc = h("textarea", { class: "desc", "aria-label": "Elvégzett munka" }, block.description || "");
+  desc.addEventListener("input", () => { block.description = desc.value; });
+  const date = h("input", { type: "date", value: block.date, "aria-label": "Dátum" });
+  date.addEventListener("change", () => { block.date = date.value; });
+  const part = h("select", { "aria-label": "Nap része" },
+    h("option", { value: "" }, "—"), h("option", { value: "de" }, "de."), h("option", { value: "du" }, "du."));
+  part.value = block.day_part || "";
+  part.addEventListener("change", () => { block.day_part = part.value; });
+
+  const matBox = h("div");
+  const drawMats = () => {
+    matBox.replaceChildren(...(block.materials || []).map((m, i) => {
+      const info = (block.materials_info || [])[i];
+      const qty = h("input", { type: "text", inputmode: "decimal", value: fmtQty(m.qty), "aria-label": "Mennyiség" });
+      qty.addEventListener("input", () => { const q = parseFloat(qty.value.replace(",", ".")); if (!isNaN(q) && q > 0) m.qty = q; });
+      const unit = h("input", { type: "text", value: m.unit, "aria-label": "Egység" });
+      unit.addEventListener("input", () => { m.unit = unit.value; });
+      const name = h("input", { type: "text", value: m.name, "aria-label": "Anyag" });
+      name.addEventListener("input", () => { m.name = name.value; });
+      const del = h("button", { class: "btn small danger", type: "button", onclick: () => { block.materials.splice(i, 1); block.materials_info && block.materials_info.splice(i, 1); drawMats(); } }, "×");
+      const row = h("div", { class: "mat" }, qty, unit, name, del);
+      const extra = [];
+      if (info) {
+        const bal = info.ordered > 0 || (info.flags || []).length === 0
+          ? `rendelve ${fmtQty(info.ordered)}, korábban felhasznált ${fmtQty(info.used_before)}, most ${fmtQty(m.qty)}, maradt ` : "";
+        extra.push(h("div", { class: "small " + (info.left < 0 ? "neg" : "muted"), style: "margin:-.1rem 0 .4rem" },
+          info.ordered > 0 || info.left >= 0 ? bal : "", info.ordered > 0 || info.left >= 0 ? h("strong", {}, fmtQty(info.left) + " " + m.unit) : "",
+          (info.flags || []).map((f) => h("span", { class: "pill amber", style: "margin-left:.4rem" }, flagLabel(f)))));
+      }
+      return h("div", {}, row, extra);
+    }));
+    if (!(block.materials || []).length) matBox.append(h("div", { class: "muted small" }, "Nincs anyag."));
+  };
+  drawMats();
+  const addMat = h("button", { class: "btn small ghost", type: "button", onclick: () => { (block.materials = block.materials || []).push({ name: "", qty: 1, unit: "db" }); drawMats(); } }, "+ anyag");
+
+  const dayline = block.day && block.day.result ? h("div", { class: "dayline" },
+    h("strong", {}, `${dateHu(block.date)} ${block.day.weekday}${block.day.non_workday ? " (" + (block.day.day_name || "pihenőnap") + ")" : ""}`), " — napi túlóra: ",
+    h("strong", {}, block.day.result.overtime_min == null ? "nincs számolható érték" : fmtMin(block.day.result.overtime_min)),
+    h("div", { class: "muted small" }, block.day.result.explain),
+    (block.day.result.flags || []).map((f) => h("div", { class: "small neg" }, f))) : null;
+
+  const siteInfo = [];
+  if (opts.allowNew) {
+    if (block.project && block.project.exact === false) siteInfo.push(h("span", { class: "pill amber" }, `hasonló projekt (${Math.round(block.project.score * 100)}%) – ellenőrizd`));
+    else if (block.project && block.project.exact) siteInfo.push(h("span", { class: "pill green" }, "ismert projekt"));
+    else if (block.new_project) siteInfo.push(h("span", { class: "pill amber" }, "új projekt lesz"));
+  }
+
+  return h("div", { class: "block" + (!block.project && !block.new_project && opts.allowNew ? " unknown" : "") },
+    h("h3", {}, `${opts.title || ""}`, block.site_line ? h("span", { class: "site" }, block.site_line) : null, " ", siteInfo),
+    warnBox,
+    h("div", { class: "row" },
+      h("label", { class: "grow" }, "Projekt", projectSelect(block, { allowNew: opts.allowNew, onChange: opts.onProjectChange })),
+      h("label", {}, "Dátum", date),
+      h("label", {}, "Nap része", part),
+      h("label", { style: "max-width:8rem" }, "Túlóra (óra)", otInput)),
+    h("label", { class: "small muted", style: "display:block;margin-top:.5rem" }, "Elvégzett munka", desc),
+    h("div", { style: "margin-top:.4rem" }, h("div", { class: "small muted" }, "Anyag"), matBox, addMat),
+    dayline,
+    opts.extra || null);
+}
+
+function blockPayload(b) {
+  return {
+    site_line: b.site_line || "", project_id: b.new_project ? 0 : (b.project_id || (b.project && b.project.id) || 0),
+    new_project: b.new_project ? (b.site_line || "") : "", date: b.date, day_part: b.day_part || "",
+    description: b.description || "", overtime_min: b.overtime_min == null ? null : b.overtime_min,
+    materials: (b.materials || []).filter((m) => m.name.trim()).map((m) => ({ name: m.name, qty: m.qty, unit: m.unit || "db" })),
+    raw: b.raw || b.raw_block || "",
+  };
+}
+
+// ---------- Napló ----------
+let previewTimer = null;
+let previewSeq = 0;
+
+async function viewNaplo(main) {
+  const dateInput = h("input", { type: "date", value: state.entryDate });
+  const ta = h("textarea", { class: "big", id: "entry-text", placeholder: "Illeszd be vagy írd be a napot…\n\nTiszaparti Apartman\n2026.12.02. du. Vezérlés felmérése, hibakeresés\ntúlóra 1,5\nanyag: 3db ds18b20", spellcheck: "false", autofocus: true }, state.entryText);
+  const previewBox = h("div", { id: "preview" });
+  const noticeBox = h("div", { id: "notice" });
+  const saveBtn = h("button", { class: "btn blue huge", type: "button", id: "save-btn" }, "Mentés (Ctrl+Enter)");
+  const clearBtn = h("button", { class: "btn ghost", type: "button" }, "Törlés");
+
+  const drawNotice = () => {
+    noticeBox.replaceChildren();
+    if (!state.notice) return;
+    noticeBox.append(msg("ok", state.notice.text), (state.notice.warnings || []).map((w) => msg("warn", "Anyagegyenleg: " + w)));
+  };
+
+  const drawPreview = () => {
+    const pv = state.preview;
+    previewBox.replaceChildren();
+    if (!pv) return;
+    if (pv.warnings && pv.warnings.length) previewBox.append(pv.warnings.map((w) => msg("warn", w)));
+    if (!pv.blocks.length && state.entryText.trim()) previewBox.append(msg("warn", "Nem található blokk. Egy blokk: helyszín sor, majd „ÉÉÉÉ.HH.NN. de./du. munka”, opcionálisan „túlóra N” és „anyag: …”."));
+    pv.blocks.forEach((b, i) => previewBox.append(blockEditor(b, { allowNew: true, title: `${i + 1}. blokk`, onProjectChange: drawPreview })));
+    saveBtn.disabled = !pv.blocks.length || state.saving;
+  };
+
+  const runPreview = async () => {
+    const seq = ++previewSeq;
+    if (!state.entryText.trim()) { state.preview = null; drawPreview(); saveBtn.disabled = true; return; }
+    try {
+      const pv = await api("POST", "/entries/preview", { text: state.entryText, date: state.entryDate });
+      if (seq !== previewSeq) return;
+      pv.blocks = pv.blocks || [];
+      pv.blocks.forEach((b) => { b.project_id = b.project ? b.project.id : 0; b.new_project = !b.project && !!b.site_line; });
+      state.preview = pv;
+      drawPreview();
+    } catch (ex) {
+      if (seq !== previewSeq) return;
+      previewBox.replaceChildren(msg("err", ex.message));
+    }
+  };
+  const schedule = () => { clearTimeout(previewTimer); previewTimer = setTimeout(runPreview, 350); };
+
+  const save = async () => {
+    const pv = state.preview;
+    if (!pv || !pv.blocks.length || state.saving) return;
+    const missing = pv.blocks.findIndex((b) => !b.new_project && !(b.project_id || (b.project && b.project.id)));
+    if (missing >= 0) { noticeBox.replaceChildren(msg("err", `${missing + 1}. blokk: válassz projektet`)); return; }
+    state.saving = true; saveBtn.disabled = true;
+    try {
+      const res = await api("POST", "/entries", { blocks: pv.blocks.map(blockPayload) });
+      state.notice = { text: `${res.entries.length} bejegyzés elmentve.`, warnings: res.warnings };
+      state.entryText = ""; state.preview = null; ta.value = "";
+      await loadProjects();
+      drawPreview(); drawNotice(); await drawRecent();
+      ta.focus();
+    } catch (ex) {
+      noticeBox.replaceChildren(msg("err", ex.message));
+    } finally { state.saving = false; saveBtn.disabled = !(state.preview && state.preview.blocks.length); }
+  };
+
+  ta.addEventListener("input", () => { state.entryText = ta.value; schedule(); });
+  ta.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); save(); } });
+  dateInput.addEventListener("change", () => { state.entryDate = dateInput.value; runPreview(); });
+  saveBtn.addEventListener("click", save);
+  clearBtn.addEventListener("click", () => { state.entryText = ""; ta.value = ""; state.preview = null; state.notice = null; drawPreview(); drawNotice(); ta.focus(); });
+
+  const recentBox = h("div", { id: "recent" });
+  const drawRecent = async () => {
+    const from = new Date(); from.setDate(from.getDate() - 14);
+    const f = `${from.getFullYear()}-${pad(from.getMonth() + 1)}-${pad(from.getDate())}`;
+    const es = (await api("GET", `/entries?user=me&from=${f}`)) || [];
+    es.reverse();
+    recentBox.replaceChildren(h("h2", {}, "Legutóbbi bejegyzéseim (14 nap)"),
+      ...(es.length ? es.map((e) => entryRow(e, drawRecent)) : [h("p", { class: "muted" }, "Még nincs bejegyzés.")]));
+  };
+
+  main.replaceChildren(
+    h("div", { class: "card accent" },
+      h("div", { class: "row", style: "margin-bottom:.5rem" },
+        h("label", {}, "Alapértelmezett dátum (ha a blokkból hiányzik)", dateInput),
+        h("span", { class: "muted small grow" }, "Több helyszín blokk is beilleszthető; a de./du. elhagyható. A „túlóra” és „anyag:” sor az előző blokkhoz tartozik.")),
+      ta,
+      h("div", { class: "row", style: "margin-top:.6rem" }, saveBtn, clearBtn)),
+    noticeBox, previewBox, recentBox);
+  drawPreview(); drawNotice();
+  if (state.entryText.trim()) runPreview();
+  await drawRecent();
+}
+
+function entryRow(e, refresh) {
+  const holder = h("div", { class: "card", style: "padding:.6rem .8rem" });
+  const show = () => {
+    const mats = (e.materials || []).map((m) => `${fmtQty(m.qty)}${m.unit} ${m.name}`).join(", ");
+    holder.replaceChildren(
+      h("div", { class: "row", style: "align-items:flex-start" },
+        h("div", { class: "grow" },
+          h("div", {}, h("strong", {}, `${dateHu(e.date)}${e.day_part ? " " + e.day_part + "." : ""}`), " ", h("span", { class: "pill" }, e.project), " ", e.author !== state.user.display_name ? h("span", { class: "muted small" }, e.author) : null),
+          h("div", { style: "white-space:pre-wrap" }, e.description),
+          mats ? h("div", { class: "small muted" }, "Anyag: " + mats) : null,
+          e.overtime_min != null ? h("div", { class: "small", style: "color:var(--red)" }, "Túlóra: " + fmtHours(e.overtime_min).replace(/^$/, "0") + " óra") : null),
+        (e.author_id === state.user.id || state.user.is_admin) ? h("div", { class: "row" },
+          h("button", { class: "btn small ghost", onclick: edit }, "Szerkesztés"),
+          h("button", { class: "btn small danger", onclick: async () => { if (confirm("Biztosan törlöd ezt a bejegyzést?")) { await api("DELETE", "/entries/" + e.id); refresh(); } } }, "Törlés")) : null));
+  };
+  const edit = () => {
+    const b = { ...e, project_id: e.project_id, project: { id: e.project_id }, new_project: false, warnings: [], materials: (e.materials || []).map((m) => ({ ...m })) };
+    const err = h("div");
+    holder.replaceChildren(blockEditor(b, { allowNew: false, title: "Szerkesztés", extra: h("div", { class: "row", style: "margin-top:.6rem" },
+      h("button", { class: "btn", onclick: async () => {
+        try {
+          const p = blockPayload(b);
+          const res = await api("PUT", "/entries/" + e.id, p);
+          Object.assign(e, res.entry);
+          if ((res.warnings || []).length) alert("Anyagegyenleg figyelmeztetés:\n" + res.warnings.join("\n"));
+          refresh ? refresh() : show();
+        } catch (ex) { err.replaceChildren(msg("err", ex.message)); }
+      } }, "Mentés"),
+      h("button", { class: "btn ghost", onclick: show }, "Mégse"), err) }));
+  };
+  show();
+  return holder;
+}
+
+// ---------- Hónap ----------
+function monthControls(onChange) {
+  const month = h("input", { type: "month", value: state.month });
+  month.addEventListener("change", () => { state.month = month.value || monthStr(); onChange(); });
+  const user = h("select", {},
+    h("option", { value: "me" }, "Én"), h("option", { value: "all" }, "Mindenki"),
+    state.users.filter((u) => u.id !== state.user.id).map((u) => h("option", { value: u.id }, u.display_name)));
+  user.value = state.monthUser;
+  user.addEventListener("change", () => { state.monthUser = user.value; onChange(); });
+  return [h("label", {}, "Hónap", month), h("label", {}, "Munkatárs", user)];
+}
+
+async function viewHonap(main) {
+  const body = h("div");
+  const load = async () => {
+    const data = await api("GET", `/month?month=${state.month}&user=${state.monthUser}`);
+    data.days = data.days || []; data.days.forEach((d) => { d.entries = d.entries || []; });
+    const q = `month=${state.month}&user=${state.monthUser}`;
+    const totals = (data.totals || []).length ? h("div", { class: "card" }, h("h2", {}, "Havi összesítés"),
+      h("div", { class: "scroll" }, h("table", {},
+        h("thead", {}, h("tr", {}, h("th", {}, "Munkatárs"), h("th", { class: "num" }, "Aktív napok"), h("th", { class: "num" }, "Munkaidő (óra)"), h("th", { class: "num" }, "Túlóra (óra)"), h("th", {}, "Megoldásra vár"))),
+        h("tbody", {}, (data.totals || []).map((t) => h("tr", {}, h("td", {}, t.user), h("td", { class: "num" }, t.days), h("td", { class: "num" }, fmtHours(t.worked_min) || "0"), h("td", { class: "num" }, h("strong", {}, fmtHours(t.overtime_min) || "0")),
+          h("td", {}, t.unresolved ? h("span", { class: "pill amber" }, t.unresolved + " nap") : h("span", { class: "pill green" }, "—")))))))) : null;
+
+    const rows = [];
+    for (const d of data.days || []) {
+      const key = d.date + "|" + d.user_id;
+      const r = d.result;
+      const open = state.expanded.has(key);
+      const act = d.entries.length || d.override.hours_min != null || d.override.overtime_min != null || r.worked_min != null;
+      const basis = { manual_overtime: "kézi túlóra", manual_hours: "kézi óraszám", punches: "időbélyegek", unresolved: "lezáratlan", hours_needed: "óraszám kell", no_data: "" }[r.basis] || "";
+      rows.push(h("tr", { class: "clickable" + (d.non_workday ? " nonwork" : ""), onclick: () => { open ? state.expanded.delete(key) : state.expanded.add(key); load(); } },
+        h("td", {}, dateHu(d.date)), h("td", {}, d.weekday + (d.day_name && d.non_workday && !["Szombat", "Vasárnap"].includes(d.day_name) ? " – " + d.day_name : "")),
+        state.monthUser === "me" ? null : h("td", {}, d.user),
+        h("td", {}, d.entries.length ? [...new Set(d.entries.map((e) => e.project))].join(", ") : h("span", { class: "muted" }, act ? "" : "—")),
+        h("td", { class: "num" }, r.worked_min != null ? fmtHours(r.worked_min) : ""),
+        h("td", { class: "num" }, r.overtime_min != null ? h("strong", {}, fmtHours(r.overtime_min) || "0") : ""),
+        h("td", {}, basis ? h("span", { class: "pill " + (r.basis === "unresolved" || r.basis === "hours_needed" ? "amber" : "") }, basis) : null)));
+      if (open) rows.push(dayDetail(d, state.monthUser === "me" ? 6 : 7, load));
+    }
+    const exp = h("div", { class: "row", style: "margin-top:.6rem" },
+      h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.xlsx?${q}` }, "Excel (.xlsx)"),
+      h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.csv?${q}` }, "CSV (munkalap)"),
+      h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.csv?${q}&kind=days` }, "CSV (napi összesítő)"),
+      h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.csv?${q}&kind=flat` }, "CSV (lapos)"));
+    body.replaceChildren(totals,
+      h("div", { class: "card" }, h("h2", {}, "Napok"), exp,
+        h("div", { class: "scroll", style: "margin-top:.6rem" }, h("table", { id: "month-table" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Dátum"), h("th", {}, "Nap"), state.monthUser === "me" ? null : h("th", {}, "Munkatárs"), h("th", {}, "Projektek"), h("th", { class: "num" }, "Munkaidő (ó)"), h("th", { class: "num" }, "Túlóra (ó)"), h("th", {}, "Alap"))),
+          h("tbody", {}, rows)))));
+  };
+  main.replaceChildren(h("div", { class: "card" }, h("div", { class: "row" }, monthControls(load))), body);
+  await load();
+}
+
+function dayDetail(d, cols, reload) {
+  const r = d.result;
+  const canEdit = d.user_id === state.user.id || state.user.is_admin;
+  const hoursIn = h("input", { type: "text", inputmode: "decimal", placeholder: "pl. 8,5", value: d.override.hours_min != null ? fmtHours(d.override.hours_min) : "" });
+  const otIn = h("input", { type: "text", inputmode: "decimal", placeholder: "pl. 1,5", value: d.override.overtime_min != null ? fmtHours(d.override.overtime_min) : "" });
+  const err = h("div");
+  const saveOv = async () => {
+    const hm = parseHours(hoursIn.value), om = parseHours(otIn.value);
+    if (isNaN(hm) || isNaN(om)) { err.replaceChildren(msg("err", "Érvénytelen óraszám")); return; }
+    try {
+      const q = d.user_id !== state.user.id ? `?user_id=${d.user_id}` : "";
+      await api("PUT", "/day-overrides" + q, { date: d.date, hours_min: hm, overtime_min: om });
+      reload();
+    } catch (ex) { err.replaceChildren(msg("err", ex.message)); }
+  };
+  return h("tr", { class: "detail" }, h("td", { colspan: cols },
+    h("div", { class: "small" }, h("strong", {}, "Hogyan számoltuk: "), r.explain),
+    (r.flags || []).map((f) => h("div", { class: "small neg" }, f)),
+    r.required_rest_min != null ? h("div", { class: "small muted" }, `Szükséges pihenő: ${r.required_rest_min} p, kivett: ${r.rest_taken_min} p, hiányzó: ${r.missing_rest_min} p`) : null,
+    d.entries.map((e) => entryRow(e, reload)),
+    canEdit ? h("div", { class: "row", style: "margin-top:.4rem" },
+      h("label", {}, "Kézi napi óraszám", hoursIn), h("label", {}, "Kézi napi túlóra (mindig felülír)", otIn),
+      h("button", { class: "btn small", onclick: saveOv }, "Mentés"),
+      h("span", { class: "muted small" }, "Üresen hagyva az automatikus számítás él.")) : null,
+    err));
+}
+
+// ---------- Anyag ----------
+async function viewAnyag(main) {
+  await loadProjects();
+  const msgBox = h("div");
+  const projSel = h("select", {}, h("option", { value: "" }, "— a sorból (rendelés: Projekt: …) —"), state.projects.map((p) => h("option", { value: p.id }, p.name)));
+  projSel.value = state.orderProject;
+  const items = h("input", { type: "text", placeholder: "10db ds18b20, 5m kábel  –  vagy: rendelés: Tiszaparti Apartman: 10db ds18b20", autocomplete: "off" });
+  const date = h("input", { type: "date", value: todayStr() });
+  const supplier = h("input", { type: "text", placeholder: "Beszállító (opcionális)" });
+  const note = h("input", { type: "text", placeholder: "Megjegyzés (opcionális)" });
+  const listBox = h("div");
+  const filt = h("select", {}, h("option", { value: "" }, "Minden projekt"), state.projects.map((p) => h("option", { value: p.id }, p.name)));
+  filt.value = state.balanceProject;
+
+  const loadLists = async () => {
+    const q = filt.value ? `?project=${filt.value}` : "";
+    let [bal, orders] = await Promise.all([api("GET", "/balance" + q), api("GET", "/orders" + q)]);
+    bal = bal || []; orders = orders || [];
+    listBox.replaceChildren(
+      h("div", { class: "card" }, h("h2", {}, "Anyagegyenleg (rendelve − felhasznált)"),
+        bal.length ? h("div", { class: "scroll" }, h("table", { id: "balance-table" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Projekt"), h("th", {}, "Anyag"), h("th", {}, "Egység"), h("th", { class: "num" }, "Rendelve"), h("th", { class: "num" }, "Felhasznált"), h("th", { class: "num" }, "Maradt"), h("th", {}, "Jelzés"))),
+          h("tbody", {}, bal.map((b) => h("tr", {}, h("td", {}, b.project), h("td", {}, b.material), h("td", {}, b.unit), h("td", { class: "num" }, fmtQty(b.ordered)), h("td", { class: "num" }, fmtQty(b.used)),
+            h("td", { class: "num " + (b.left < 0 ? "neg" : "") }, fmtQty(b.left)), h("td", {}, (b.flags || []).map((f) => h("span", { class: "pill amber" }, flagLabel(f))))))))) : h("p", { class: "muted" }, "Még nincs rendelés vagy felhasználás.")),
+      h("div", { class: "card" }, h("h2", {}, "Rendelések"),
+        orders.length ? h("div", { class: "scroll" }, h("table", {},
+          h("thead", {}, h("tr", {}, h("th", {}, "Dátum"), h("th", {}, "Projekt"), h("th", {}, "Anyag"), h("th", { class: "num" }, "Mennyiség"), h("th", {}, "Beszállító / megjegyzés"), h("th", {}, "Rögzítette"), h("th", {}, ""))),
+          h("tbody", {}, orders.map((o) => h("tr", {}, h("td", {}, dateHu(o.ordered_on)), h("td", {}, o.project), h("td", {}, o.material), h("td", { class: "num" }, fmtQty(o.qty) + " " + o.unit),
+            h("td", {}, [o.supplier, o.note].filter(Boolean).join(" – ")), h("td", {}, o.creator),
+            h("td", {}, (o.created_by === state.user.id || state.user.is_admin) ? h("button", { class: "btn small danger", onclick: async () => { if (confirm("Törlöd ezt a rendelést?")) { await api("DELETE", "/orders/" + o.id); loadLists(); } } }, "Törlés") : null)))))) : h("p", { class: "muted" }, "Nincs rendelés.")));
+  };
+  filt.addEventListener("change", () => { state.balanceProject = filt.value; loadLists(); });
+
+  const submit = async () => {
+    try {
+      state.orderProject = projSel.value;
+      const res = await api("POST", "/orders", { project_id: projSel.value ? parseInt(projSel.value, 10) : 0, text: items.value, date: date.value, supplier: supplier.value, note: note.value });
+      msgBox.replaceChildren(msg("ok", `${res.created} tétel rögzítve.`), (res.warnings || []).map((w) => msg("warn", w)));
+      items.value = ""; await loadLists();
+    } catch (ex) { msgBox.replaceChildren(msg("err", ex.message)); }
+  };
+  items.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+
+  main.replaceChildren(
+    h("div", { class: "card accent" }, h("h2", {}, "Anyag rendelése projektre"),
+      h("div", { class: "row" }, h("label", { class: "grow" }, "Projekt", projSel), h("label", {}, "Dátum", date)),
+      h("div", { class: "row", style: "margin-top:.5rem" }, h("label", { class: "grow" }, "Tételek", items)),
+      h("div", { class: "row", style: "margin-top:.5rem" }, h("label", { class: "grow" }, "Beszállító", supplier), h("label", { class: "grow" }, "Megjegyzés", note), h("button", { class: "btn blue", onclick: submit, id: "order-btn" }, "Rögzítés")),
+      msgBox),
+    h("div", { class: "card" }, h("div", { class: "row" }, h("label", { class: "grow" }, "Szűrés projektre", filt))),
+    listBox);
+  await loadLists();
+}
+
+// ---------- Munkaidő ----------
+const KIND_HU = { start: "Indítás", stop: "Befejezés", pause: "Szünet", continue: "Folytatás" };
+
+async function viewMunkaido(main) {
+  const box = h("div");
+  const dateIn = h("input", { type: "date", value: state.punchDate });
+  dateIn.addEventListener("change", () => { state.punchDate = dateIn.value; load(); });
+
+  const press = async (kind) => {
+    try { const d = await api("POST", "/punches", { kind }); state.punchDate = d.date; dateIn.value = d.date; draw(d); }
+    catch (ex) { alert(ex.message); }
+  };
+
+  const draw = (data) => {
+    data.punches = data.punches || []; data.pairs = data.pairs || [];
+    if (!state.user.punches_enabled) {
+      box.replaceChildren(h("div", { class: "card" }, h("p", {}, "Az indítás / szünet / befejezés gombok nálad nincsenek bekapcsolva. A munkaidőt és a túlórát kézzel is megadhatod a Hónap nézetben."),
+        h("button", { class: "btn", onclick: async () => { state.user = await api("PUT", "/me", { punches_enabled: true }); render(); } }, "Gombok bekapcsolása")));
+      return;
+    }
+    const st = data.state;
+    const mkBtn = (kind, cls, enabled) => h("button", { class: "btn huge " + cls, id: "punch-" + kind, disabled: !enabled, onclick: () => press(kind) }, KIND_HU[kind]);
+    const tr = (p) => h("tr", {}, h("td", {}, p.local.slice(11)), h("td", {}, KIND_HU[p.kind]),
+      h("td", {}, p.status === "open" ? h("span", { class: "pill amber" }, p.kind === "start" ? "nincs befejezve" : "nincs folytatva") : p.status === "orphan" ? h("span", { class: "pill red" }, "árva") : null, p.issue && p.status === "paired" ? h("span", { class: "pill amber", title: p.issue }, "figyelmeztetés") : null),
+      h("td", {}, p.note), h("td", {}, h("button", { class: "btn small ghost", onclick: () => editPunch(p) }, "Szerk."), " ", h("button", { class: "btn small danger", onclick: async () => { if (confirm("Törlöd?")) draw(await api("DELETE", "/punches/" + p.id)); } }, "Töröl")));
+    const kind = h("select", {}, Object.entries(KIND_HU).map(([k, v]) => h("option", { value: k }, v)));
+    const when = h("input", { type: "datetime-local", value: data.date + "T08:00" });
+    const note = h("input", { type: "text", placeholder: "Megjegyzés" });
+    const day = data.day, r = day.result;
+    const ovH = h("input", { type: "text", inputmode: "decimal", placeholder: "pl. 8,5", value: day.override.hours_min != null ? fmtHours(day.override.hours_min) : "" });
+    const ovO = h("input", { type: "text", inputmode: "decimal", placeholder: "pl. 1,5", value: day.override.overtime_min != null ? fmtHours(day.override.overtime_min) : "" });
+    const errBox = h("div");
+    box.replaceChildren(
+      h("div", { class: "card accent" }, h("div", { class: "punches" }, mkBtn("start", "blue", true), mkBtn("pause", "", st.open_start && !st.open_pause), mkBtn("continue", "", st.open_pause), mkBtn("stop", "", st.open_start)),
+        h("p", { class: "muted small" }, "Csak időbélyeg kerül mentésre, nincs futó számláló. Időtartam csak párosított indítás–befejezésre számolódik.")),
+      h("div", { class: "card" }, h("h2", {}, `Időbélyegek – ${dateHu(data.date)}`),
+        data.punches.length ? h("div", { class: "scroll" }, h("table", { id: "punch-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Idő"), h("th", {}, "Típus"), h("th", {}, "Állapot"), h("th", {}, "Megjegyzés"), h("th", {}, ""))), h("tbody", {}, data.punches.map(tr)))) : h("p", { class: "muted" }, "Erre a napra nincs időbélyeg."),
+        data.pairs.length ? h("div", { style: "margin-top:.6rem" }, h("h3", {}, "Párosított időszakok"), data.pairs.map((p) => h("div", {}, `${p.start} – ${p.stop}: ledolgozott ${fmtMin(p.worked_min)}${p.pause_min ? ", szünet " + p.pause_min + " p" : ""}`))) : null,
+        h("div", { class: "dayline" }, h("strong", {}, "Napi eredmény: "), r.overtime_min == null ? "túlóra nem számolható" : "túlóra " + fmtMin(r.overtime_min), r.worked_min != null ? ", ledolgozott " + fmtMin(r.worked_min) : "",
+          h("div", { class: "muted small" }, r.explain), (r.flags || []).map((f) => h("div", { class: "small neg" }, f)),
+          r.required_rest_min != null ? h("div", { class: "small muted" }, `Szükséges pihenő: ${r.required_rest_min} p, kivett: ${r.rest_taken_min} p, hiányzó: ${r.missing_rest_min} p`) : null)),
+      h("div", { class: "card" }, h("h3", {}, "Időbélyeg kézi felvétele"),
+        h("div", { class: "row" }, h("label", {}, "Típus", kind), h("label", {}, "Időpont", when), h("label", { class: "grow" }, "Megjegyzés", note),
+          h("button", { class: "btn", onclick: async () => { try { draw(await api("POST", "/punches", { kind: kind.value, ts: when.value, note: note.value })); } catch (ex) { errBox.replaceChildren(msg("err", ex.message)); } } }, "Hozzáadás")), errBox),
+      h("div", { class: "card" }, h("h3", {}, "Kézi napi óraszám / túlóra"),
+        h("div", { class: "row" }, h("label", {}, "Napi óraszám (kézi, megbízható)", ovH), h("label", {}, "Napi túlóra (kézi, mindig felülír)", ovO),
+          h("button", { class: "btn", onclick: async () => {
+            const hm = parseHours(ovH.value), om = parseHours(ovO.value);
+            if (isNaN(hm) || isNaN(om)) { alert("Érvénytelen óraszám"); return; }
+            await api("PUT", "/day-overrides", { date: data.date, hours_min: hm, overtime_min: om }); load();
+          } }, "Mentés"))));
+  };
+
+  const editPunch = (p) => {
+    const t = prompt("Új időpont (ÉÉÉÉ-HH-NN ÓÓ:PP)", p.local.replace("T", " "));
+    if (!t) return;
+    api("PUT", "/punches/" + p.id, { kind: p.kind, ts: t.trim().replace(" ", "T"), note: p.note }).then(draw).catch((ex) => alert(ex.message));
+  };
+
+  const load = async () => draw(await api("GET", "/punches?date=" + state.punchDate));
+  main.replaceChildren(h("div", { class: "card" }, h("div", { class: "row" }, h("label", {}, "Nap", dateIn))), box);
+  await load();
+}
+
+// ---------- Projektek ----------
+async function viewProjektek(main) {
+  await loadProjects();
+  const draw = () => {
+    const list = state.projects.map((p) => {
+      const name = h("input", { type: "text", value: p.name });
+      const client = h("input", { type: "text", value: p.client, placeholder: "Ügyfél" });
+      const addr = h("input", { type: "text", value: p.address, placeholder: "Cím" });
+      const status = h("input", { type: "text", value: p.status, placeholder: "Állapot (pl. kész)" });
+      const aliases = h("input", { type: "text", value: (p.aliases || []).filter((a) => a !== p.name).join("; "), placeholder: "Aliasok, pontosvesszővel" });
+      const e = h("div");
+      return h("div", { class: "card" }, h("div", { class: "row" }, h("label", { class: "grow" }, "Név", name), h("label", { class: "grow" }, "Ügyfél", client), h("label", { class: "grow" }, "Cím", addr)),
+        h("div", { class: "row", style: "margin-top:.5rem" }, h("label", { class: "grow" }, "Állapot (az Excel exportban a projekt sorában)", status), h("label", { class: "grow" }, "Aliasok (a helyszín sor ezekkel egyezik)", aliases),
+          h("button", { class: "btn small", onclick: async () => {
+            try { await api("PUT", "/projects/" + p.id, { name: name.value, client: client.value, address: addr.value, status: status.value, aliases: aliases.value.split(";").map((s) => s.trim()).filter(Boolean) }); await loadProjects(); e.replaceChildren(msg("ok", "Mentve")); }
+            catch (ex) { e.replaceChildren(msg("err", ex.message)); }
+          } }, "Mentés")), e);
+    });
+    const nn = h("input", { type: "text", placeholder: "Új projekt neve" });
+    const ne = h("div");
+    main.replaceChildren(
+      h("div", { class: "card accent" }, h("div", { class: "row" }, h("label", { class: "grow" }, "Új projekt", nn),
+        h("button", { class: "btn", onclick: async () => { try { await api("POST", "/projects", { name: nn.value }); await loadProjects(); draw(); } catch (ex) { ne.replaceChildren(msg("err", ex.message)); } } }, "Létrehozás")), ne,
+        h("p", { class: "muted small" }, "Mentéskor a beírt helyszín sor automatikusan aliasként megjegyződik.")),
+      list.length ? list : h("p", { class: "muted" }, "Még nincs projekt."));
+  };
+  draw();
+}
+
+// ---------- Beállítások ----------
+async function viewBeallitasok(main) {
+  const name = h("input", { type: "text", value: state.user.display_name });
+  const punch = h("input", { type: "checkbox", checked: state.user.punches_enabled });
+  const pmsg = h("div");
+  const cur = h("input", { type: "password", autocomplete: "current-password" });
+  const nw = h("input", { type: "password", autocomplete: "new-password" });
+  const pwmsg = h("div");
+  const sections = [
+    h("div", { class: "card accent" }, h("h2", {}, "Saját beállítások"),
+      h("div", { class: "row" }, h("label", { class: "grow" }, "Megjelenített név", name),
+        h("label", { style: "flex-direction:row;align-items:center;gap:.5rem;color:var(--text);font-size:1rem" }, punch, "Indítás / szünet / befejezés gombok használata"),
+        h("button", { class: "btn", onclick: async () => { try { state.user = await api("PUT", "/me", { display_name: name.value, punches_enabled: punch.checked }); pmsg.replaceChildren(msg("ok", "Mentve")); await loadUsers(); } catch (ex) { pmsg.replaceChildren(msg("err", ex.message)); } } }, "Mentés")), pmsg),
+    h("div", { class: "card" }, h("h2", {}, "Jelszó módosítása"),
+      h("div", { class: "row" }, h("label", {}, "Jelenlegi jelszó", cur), h("label", {}, "Új jelszó (min. 8 karakter)", nw),
+        h("button", { class: "btn", onclick: async () => { try { await api("POST", "/me/password", { current: cur.value, new: nw.value }); cur.value = nw.value = ""; pwmsg.replaceChildren(msg("ok", "Jelszó módosítva")); } catch (ex) { pwmsg.replaceChildren(msg("err", ex.message)); } } }, "Módosítás")), pwmsg),
+  ];
+  if (state.user.is_admin) sections.push(await adminSection());
+  main.replaceChildren(...sections);
+}
+
+async function adminSection() {
+  await loadUsers();
+  const wrap = h("div");
+  const draw = async () => {
+    await loadUsers();
+    const un = h("input", { type: "text", placeholder: "felhasználónév", autocapitalize: "none" });
+    const dn = h("input", { type: "text", placeholder: "Teljes név" });
+    const pw = h("input", { type: "password", placeholder: "jelszó (min. 8)", autocomplete: "new-password" });
+    const adm = h("input", { type: "checkbox" });
+    const err = h("div");
+    const year = new Date().getFullYear();
+    const hol = (await api("GET", "/holidays?year=" + year)) || [];
+    const hd = h("input", { type: "date" }), hn = h("input", { type: "text", placeholder: "Név (pl. áthelyezett pihenőnap)" });
+    wrap.replaceChildren(
+      h("div", { class: "card" }, h("h2", {}, "Felhasználók (admin)"),
+        h("div", { class: "scroll" }, h("table", { id: "users-table" }, h("thead", {}, h("tr", {}, h("th", {}, "Név"), h("th", {}, "Belépési név"), h("th", {}, "Admin"), h("th", {}, "Időbélyeg gombok"), h("th", {}, "Aktív"), h("th", {}, "Új jelszó"))),
+          h("tbody", {}, state.users.map((u) => {
+            const np = h("input", { type: "password", placeholder: "új jelszó", autocomplete: "new-password" });
+            const toggle = (field) => async (e) => { try { await api("PUT", "/users/" + u.id, { [field]: e.target.checked }); draw(); } catch (ex) { alert(ex.message); e.target.checked = !e.target.checked; } };
+            return h("tr", {}, h("td", {}, u.display_name), h("td", {}, u.username),
+              h("td", {}, h("input", { type: "checkbox", checked: u.is_admin, onchange: toggle("is_admin") })),
+              h("td", {}, h("input", { type: "checkbox", checked: u.punches_enabled, onchange: toggle("punches_enabled") })),
+              h("td", {}, h("input", { type: "checkbox", checked: u.active, onchange: toggle("active") })),
+              h("td", {}, h("div", { class: "row" }, np, h("button", { class: "btn small ghost", onclick: async () => { try { await api("PUT", "/users/" + u.id, { password: np.value }); np.value = ""; alert("Jelszó módosítva"); } catch (ex) { alert(ex.message); } } }, "Beállít"))));
+          })))),
+        h("h3", { style: "margin-top:1rem" }, "Új felhasználó"),
+        h("div", { class: "row" }, h("label", {}, "Belépési név", un), h("label", {}, "Név", dn), h("label", {}, "Jelszó", pw),
+          h("label", { style: "flex-direction:row;align-items:center;gap:.4rem" }, adm, "admin"),
+          h("button", { class: "btn", onclick: async () => { try { await api("POST", "/users", { username: un.value, display_name: dn.value, password: pw.value, is_admin: adm.checked }); draw(); } catch (ex) { err.replaceChildren(msg("err", ex.message)); } } }, "Létrehozás")), err),
+      h("div", { class: "card" }, h("h2", {}, `Ünnepnapok ${year} (hétvégeként számítanak)`),
+        h("p", { class: "muted small" }, "A törvényes ünnepnapok automatikusak. Áthelyezett pihenőnapokat itt kézzel add hozzá. (Az ünnepnap = hétvége szabály feltételezés, még nincs megerősítve.)"),
+        h("div", { class: "scroll" }, h("table", {}, h("tbody", {}, hol.map((x) => h("tr", {}, h("td", {}, dateHu(x.date)), h("td", {}, x.name), h("td", {}, x.custom ? h("button", { class: "btn small danger", onclick: async () => { await api("DELETE", "/holidays/" + x.date); draw(); } }, "Töröl") : h("span", { class: "muted small" }, "automatikus"))))))),
+        h("div", { class: "row", style: "margin-top:.6rem" }, h("label", {}, "Dátum", hd), h("label", { class: "grow" }, "Név", hn),
+          h("button", { class: "btn", onclick: async () => { try { await api("POST", "/holidays", { date: hd.value, name: hn.value }); draw(); } catch (ex) { alert(ex.message); } } }, "Hozzáadás"))));
+  };
+  await draw();
+  return wrap;
+}
+
+boot();

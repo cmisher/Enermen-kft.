@@ -158,3 +158,37 @@ func TestFoldAndScore(t *testing.T) {
 		t.Error("expected containment match")
 	}
 }
+
+func TestPastedExcelRows(t *testing.T) {
+	in := "Dátum\tElvégzett munka\tAnyagok\tTúlóra\n" +
+		"Karakás Csaba\tkész, mágneszárnak előkészülve\t40 wago, 4 db kötődoboz\t\n" +
+		"2026.01.14.\tKarakás Csaba - Padló körök bekötése, h/c relés átalakítása\t6m kábel\t\n" +
+		"2026.01.15.\tKarakás Csaba - Hőszív. bekötése\t8 wago, 1 slim relé\t1,5 óra\n" +
+		"\n" +
+		"Hátsókerti ház\t\t\t\n" +
+		"2026.01.21.\tHátsókerti ház - hőmérők\t17db thermo motor\t\n"
+	r := Parse(in, "2026-02-01")
+	if len(r.Blocks) != 3 {
+		t.Fatalf("blocks = %d: %+v", len(r.Blocks), r)
+	}
+	b0, b1, b2 := r.Blocks[0], r.Blocks[1], r.Blocks[2]
+	if b0.SiteLine != "Karakás Csaba" || b0.Date != "2026-01-14" || b0.Description != "Karakás Csaba - Padló körök bekötése, h/c relés átalakítása" {
+		t.Errorf("b0 = %+v", b0)
+	}
+	if len(b0.Materials) != 1 || b0.Materials[0].Name != "kábel" || b0.Materials[0].Unit != "m" {
+		t.Errorf("b0 materials = %+v", b0.Materials)
+	}
+	if !b1.SiteInherited || b1.SiteLine != "Karakás Csaba" || b1.OvertimeMin == nil || *b1.OvertimeMin != 90 || len(b1.Materials) != 2 {
+		t.Errorf("b1 = %+v", b1)
+	}
+	if b2.SiteLine != "Hátsókerti ház" || b2.Date != "2026-01-21" || b2.Materials[0].Qty != 17 {
+		t.Errorf("b2 = %+v", b2)
+	}
+}
+
+func TestOvertimeWithOraSuffix(t *testing.T) {
+	r := Parse("X\n2026.01.15. munka\ntúlóra 0,5 óra", "2026-01-15")
+	if r.Blocks[0].OvertimeMin == nil || *r.Blocks[0].OvertimeMin != 30 {
+		t.Errorf("%+v", r.Blocks[0])
+	}
+}

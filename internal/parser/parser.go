@@ -55,9 +55,16 @@ const (
 	kText
 )
 
+// isExcelHeader recognises the pasted header row of the real sheet
+// ("Dátum, Elvégzett munka, Anyagok, Túlóra").
+func isExcelHeader(line string) bool {
+	f := Fold(line)
+	return strings.HasPrefix(f, "datum ") && strings.Contains(f, "elvegzett munka")
+}
+
 func classify(line string) kind {
 	switch {
-	case strings.TrimSpace(line) == "":
+	case strings.TrimSpace(line) == "" || isExcelHeader(line):
 		return kBlank
 	case dateRe.MatchString(line):
 		return kDate
@@ -136,7 +143,8 @@ func parseDated(lines []string, kinds []kind, defaultDate string) Result {
 			if n >= 0 && kinds[n] == kDate {
 				newBlock(i)
 				b := &res.Blocks[cur]
-				b.SiteLine = strings.TrimSpace(l)
+				// Excel project header rows carry status and materials in more columns.
+				b.SiteLine = strings.TrimSpace(strings.SplitN(l, "\t", 2)[0])
 				b.hasSite = true
 				prevSite = b.SiteLine
 				continue
@@ -252,7 +260,23 @@ func attachTrailing(b *Block, lines []string, kinds []kind, idx []int) {
 	}
 }
 
+// applyDate fills date, day part and description. A line with tabs is a pasted
+// row of the real Excel sheet: date, work, materials, overtime ("1,5 óra").
 func applyDate(b *Block, line, defaultDate string) {
+	if strings.Contains(line, "\t") {
+		cols := strings.Split(line, "\t")
+		applyDate(b, cols[0], defaultDate)
+		if len(cols) > 1 && strings.TrimSpace(cols[1]) != "" {
+			b.Description = strings.TrimSpace(strings.TrimSpace(b.Description + " " + cols[1]))
+		}
+		if len(cols) > 2 && strings.TrimSpace(cols[2]) != "" {
+			addMaterials(b, cols[2])
+		}
+		if len(cols) > 3 && strings.TrimSpace(cols[3]) != "" {
+			addOvertime(b, cols[3], line)
+		}
+		return
+	}
 	m := dateRe.FindStringSubmatch(line)
 	b.hasDate = true
 	ds := fmt.Sprintf("%s-%s-%s", m[1], pad2(m[2]), pad2(m[3]))
@@ -274,15 +298,34 @@ func pad2(s string) string {
 	return s
 }
 
+var overtimeCell = regexp.MustCompile(`(?i)^\s*(\d+(?:[.,]\d+)?)\s*(?:[óo]ra|[óo]|h)?\.?\s*$`)
+
 func attachOvertime(b *Block, line string) {
 	m := overtimeR.FindStringSubmatch(line)
 	if m == nil {
 		b.Warnings = append(b.Warnings, fmt.Sprintf("Értelmezhetetlen túlóra sor: %q", strings.TrimSpace(line)))
 		return
 	}
-	h, err := ParseQty(m[1])
+	addOvertimeHours(b, m[1], line)
+}
+
+// addOvertime reads an overtime cell: "1,5 óra", "2", or "túlóra 2".
+func addOvertime(b *Block, cell, whole string) {
+	if m := overtimeCell.FindStringSubmatch(cell); m != nil {
+		addOvertimeHours(b, m[1], cell)
+		return
+	}
+	if overtimeR.MatchString(cell) {
+		attachOvertime(b, cell)
+		return
+	}
+	b.Warnings = append(b.Warnings, fmt.Sprintf("Értelmezhetetlen túlóra cella: %q", strings.TrimSpace(cell)))
+}
+
+func addOvertimeHours(b *Block, num, src string) {
+	h, err := ParseQty(num)
 	if err != nil {
-		b.Warnings = append(b.Warnings, fmt.Sprintf("Értelmezhetetlen túlóra sor: %q", strings.TrimSpace(line)))
+		b.Warnings = append(b.Warnings, fmt.Sprintf("Értelmezhetetlen túlóra sor: %q", strings.TrimSpace(src)))
 		return
 	}
 	min := int(math.Round(h * 60))
@@ -294,7 +337,11 @@ func attachOvertime(b *Block, line string) {
 
 func attachMaterials(b *Block, line string) {
 	m := materialR.FindStringSubmatch(line)
-	items, warns := ParseMaterials(m[1])
+	addMaterials(b, m[1])
+}
+
+func addMaterials(b *Block, text string) {
+	items, warns := ParseMaterials(text)
 	b.Materials = append(b.Materials, items...)
 	b.Warnings = append(b.Warnings, warns...)
 	if len(items) == 0 && len(warns) == 0 {

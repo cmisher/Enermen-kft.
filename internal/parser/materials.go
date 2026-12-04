@@ -120,3 +120,41 @@ func ParseMaterials(s string) (items []Material, warnings []string) {
 	}
 	return items, warnings
 }
+
+var tokenHasDigit = regexp.MustCompile(`\d`)
+
+// ParseMaterialsStrict structures a free-text Anyagok cell only when every
+// item reads as "<qty> [unit] <clean name>" and no name contains a further
+// number (so "5*5 Wago" or "43db Pierre thermomotor" stay text). It is
+// all-or-nothing: the stock balance must never rest on a guess.
+func ParseMaterialsStrict(s string) ([]Material, bool) {
+	var out []Material
+	for _, raw := range SplitItems(s) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		m := itemRe.FindStringSubmatch(raw)
+		if m == nil {
+			return nil, false
+		}
+		qty, err := ParseQty(m[1])
+		if err != nil || qty <= 0 {
+			return nil, false
+		}
+		rest := strings.TrimSpace(m[2])
+		unit := "db"
+		if f := strings.Fields(rest); len(f) >= 1 && isUnit(f[0]) {
+			if len(f) == 1 {
+				return nil, false
+			}
+			unit = NormalizeUnit(f[0])
+			rest = strings.TrimSpace(strings.TrimPrefix(rest, f[0]))
+		}
+		if rest == "" || tokenHasDigit.MatchString(rest) || strings.ContainsAny(rest[:1], "*×/+-") {
+			return nil, false
+		}
+		out = append(out, Material{Name: rest, Qty: qty, Unit: unit})
+	}
+	return out, len(out) > 0
+}

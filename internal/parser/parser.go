@@ -25,6 +25,7 @@ type Block struct {
 	Description   string     `json:"description"`
 	OvertimeMin   *int       `json:"overtime_min"`
 	Materials     []Material `json:"materials"`
+	Tools         string     `json:"tools"`
 	Raw           string     `json:"raw"`
 	Warnings      []string   `json:"warnings"`
 	start, end    int
@@ -43,6 +44,7 @@ var (
 	overtimeR = regexp.MustCompile(`(?i)^\s*t[uú]l[oó]ra\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(?:[óo]ra|[óo]|h)?\.?\s*$`)
 	overtimeP = regexp.MustCompile(`(?i)^\s*t[uú]l[oó]ra\b`)
 	materialR = regexp.MustCompile(`(?i)^\s*anyag(?:ok)?\s*[:=]\s*(.*)$`)
+	toolsR    = regexp.MustCompile(`(?i)^\s*eszk[öo]z(?:[öo]k|lista)?\s*[:=]\s*(.*)$`)
 )
 
 type kind int
@@ -52,6 +54,7 @@ const (
 	kDate
 	kOvertime
 	kMaterial
+	kTools
 	kText
 )
 
@@ -72,6 +75,8 @@ func classify(line string) kind {
 		return kOvertime
 	case materialR.MatchString(line):
 		return kMaterial
+	case toolsR.MatchString(line):
+		return kTools
 	default:
 		return kText
 	}
@@ -190,6 +195,13 @@ func parseDated(lines []string, kinds []kind, defaultDate string) Result {
 			}
 			attachMaterials(&res.Blocks[cur], l)
 			res.Blocks[cur].end = i
+		case kTools:
+			if cur < 0 {
+				res.Warnings = append(res.Warnings, "Eszköz sor blokk nélkül, kihagyva")
+				continue
+			}
+			addTools(&res.Blocks[cur], toolsR.FindStringSubmatch(l)[1])
+			res.Blocks[cur].end = i
 		}
 	}
 	return res
@@ -255,6 +267,8 @@ func attachTrailing(b *Block, lines []string, kinds []kind, idx []int) {
 			attachOvertime(b, lines[k])
 		case kMaterial:
 			attachMaterials(b, lines[k])
+		case kTools:
+			addTools(b, toolsR.FindStringSubmatch(lines[k])[1])
 		case kDate:
 		}
 	}
@@ -274,6 +288,9 @@ func applyDate(b *Block, line, defaultDate string) {
 		}
 		if len(cols) > 3 && strings.TrimSpace(cols[3]) != "" {
 			addOvertime(b, cols[3], line)
+		}
+		if len(cols) > 4 && strings.TrimSpace(cols[4]) != "" {
+			addTools(b, cols[4])
 		}
 		return
 	}
@@ -298,8 +315,6 @@ func pad2(s string) string {
 	return s
 }
 
-var overtimeCell = regexp.MustCompile(`(?i)^\s*(\d+(?:[.,]\d+)?)\s*(?:[óo]ra|[óo]|h)?\.?\s*$`)
-
 func attachOvertime(b *Block, line string) {
 	m := overtimeR.FindStringSubmatch(line)
 	if m == nil {
@@ -311,8 +326,11 @@ func attachOvertime(b *Block, line string) {
 
 // addOvertime reads an overtime cell: "1,5 óra", "2", or "túlóra 2".
 func addOvertime(b *Block, cell, whole string) {
-	if m := overtimeCell.FindStringSubmatch(cell); m != nil {
-		addOvertimeHours(b, m[1], cell)
+	if min, ok, _ := ParseHoursCell(cell); ok {
+		if b.OvertimeMin != nil {
+			min += *b.OvertimeMin
+		}
+		b.OvertimeMin = &min
 		return
 	}
 	if overtimeR.MatchString(cell) {
@@ -347,4 +365,16 @@ func addMaterials(b *Block, text string) {
 	if len(items) == 0 && len(warns) == 0 {
 		b.Warnings = append(b.Warnings, "Üres anyag sor")
 	}
+}
+
+// addTools appends free-text tools (ESZKÖZLISTA cell or "eszköz:" line).
+func addTools(b *Block, text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	if b.Tools != "" {
+		b.Tools += "; "
+	}
+	b.Tools += text
 }

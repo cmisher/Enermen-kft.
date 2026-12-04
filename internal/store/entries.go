@@ -28,7 +28,11 @@ type Entry struct {
 	SiteLine    string        `json:"site_line"`
 	RawBlock    string        `json:"raw_block"`
 	Materials   []MaterialUse `json:"materials"`
-	CreatedAt   int64         `json:"created_at"`
+	// MaterialsText is the Anyagok cell as typed (kept verbatim for export);
+	// Tools is the free-text ESZKÖZLISTA cell of the row.
+	MaterialsText string `json:"materials_text"`
+	Tools         string `json:"tools"`
+	CreatedAt     int64  `json:"created_at"`
 }
 
 // FindOrCreateMaterial resolves a name to one catalog item via its folded key.
@@ -57,21 +61,23 @@ func FindOrCreateMaterial(q Querier, name, unit string) (int64, error) {
 }
 
 type EntryInput struct {
-	AuthorID    int64
-	Date        string
-	DayPart     string
-	ProjectID   int64
-	Description string
-	OvertimeMin *int
-	SiteLine    string
-	RawBlock    string
-	Materials   []MaterialUse
+	AuthorID      int64
+	Date          string
+	DayPart       string
+	ProjectID     int64
+	Description   string
+	OvertimeMin   *int
+	SiteLine      string
+	RawBlock      string
+	Materials     []MaterialUse
+	MaterialsText string
+	Tools         string
 }
 
 func InsertEntry(q Querier, in EntryInput) (int64, error) {
 	t := now()
-	res, err := q.Exec(`INSERT INTO entries(author_id, date, day_part, project_id, description, overtime_override_min, site_line, raw_block, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`, in.AuthorID, in.Date, in.DayPart, in.ProjectID, in.Description, in.OvertimeMin, in.SiteLine, in.RawBlock, t, t)
+	res, err := q.Exec(`INSERT INTO entries(author_id, date, day_part, project_id, description, overtime_override_min, site_line, raw_block, materials_text, tools, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, in.AuthorID, in.Date, in.DayPart, in.ProjectID, in.Description, in.OvertimeMin, in.SiteLine, in.RawBlock, in.MaterialsText, in.Tools, t, t)
 	if err != nil {
 		return 0, err
 	}
@@ -99,8 +105,8 @@ func ReplaceUses(q Querier, entryID int64, mats []MaterialUse) error {
 }
 
 func UpdateEntry(q Querier, id int64, in EntryInput) error {
-	res, err := q.Exec(`UPDATE entries SET date=?, day_part=?, project_id=?, description=?, overtime_override_min=?, updated_at=? WHERE id=?`,
-		in.Date, in.DayPart, in.ProjectID, in.Description, in.OvertimeMin, now(), id)
+	res, err := q.Exec(`UPDATE entries SET date=?, day_part=?, project_id=?, description=?, overtime_override_min=?, materials_text=?, tools=?, updated_at=? WHERE id=?`,
+		in.Date, in.DayPart, in.ProjectID, in.Description, in.OvertimeMin, in.MaterialsText, in.Tools, now(), id)
 	if err != nil {
 		return err
 	}
@@ -130,7 +136,7 @@ type EntryFilter struct {
 
 func (s *Store) ListEntries(f EntryFilter) ([]Entry, error) {
 	q := `SELECT e.id, e.author_id, u.display_name, e.date, e.day_part, e.project_id, p.name, e.description,
-		e.overtime_override_min, e.site_line, e.raw_block, e.created_at
+		e.overtime_override_min, e.site_line, e.raw_block, e.materials_text, e.tools, e.created_at
 		FROM entries e JOIN users u ON u.id=e.author_id JOIN projects p ON p.id=e.project_id WHERE 1=1`
 	var args []any
 	if f.From != "" {
@@ -165,7 +171,7 @@ func (s *Store) ListEntries(f EntryFilter) ([]Entry, error) {
 	for rows.Next() {
 		var e Entry
 		var ot sql.NullInt64
-		if err := rows.Scan(&e.ID, &e.AuthorID, &e.Author, &e.Date, &e.DayPart, &e.ProjectID, &e.Project, &e.Description, &ot, &e.SiteLine, &e.RawBlock, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.AuthorID, &e.Author, &e.Date, &e.DayPart, &e.ProjectID, &e.Project, &e.Description, &ot, &e.SiteLine, &e.RawBlock, &e.MaterialsText, &e.Tools, &e.CreatedAt); err != nil {
 			rows.Close()
 			return nil, err
 		}

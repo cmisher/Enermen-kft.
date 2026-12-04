@@ -223,16 +223,30 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name    string   `json:"name"`
-		Client  string   `json:"client"`
-		Address string   `json:"address"`
-		Status  string   `json:"status"`
-		Aliases []string `json:"aliases"`
+		Name          string   `json:"name"`
+		Client        string   `json:"client"`
+		Address       string   `json:"address"`
+		Status        string   `json:"status"`
+		MaterialsNote *string  `json:"materials_note"`
+		Tools         *string  `json:"tools"`
+		Aliases       []string `json:"aliases"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	if err := s.st.UpdateProject(id, in.Name, in.Client, in.Address, in.Status, in.Aliases); err != nil {
+	cur, err := s.st.ProjectByID(id)
+	if err != nil {
+		serverErr(w, err)
+		return
+	}
+	mn, tl := cur.MaterialsNote, cur.Tools
+	if in.MaterialsNote != nil {
+		mn = *in.MaterialsNote
+	}
+	if in.Tools != nil {
+		tl = *in.Tools
+	}
+	if err := s.st.UpdateProject(id, in.Name, in.Client, in.Address, in.Status, mn, tl, in.Aliases); err != nil {
 		if err == store.ErrNotFound {
 			serverErr(w, err)
 			return

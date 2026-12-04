@@ -308,7 +308,7 @@ func (s *Server) handleSetDayOverride(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "Érvénytelen dátum")
 		return
 	}
-	if (in.HoursMin != nil && (*in.HoursMin < 0 || *in.HoursMin > 24*60)) || (in.OvertimeMin != nil && (*in.OvertimeMin < 0 || *in.OvertimeMin > 24*60)) {
+	if (in.HoursMin != nil && (*in.HoursMin < 0 || *in.HoursMin > 24*60)) || (in.OvertimeMin != nil && (*in.OvertimeMin < -24*60 || *in.OvertimeMin > 24*60)) {
 		writeErr(w, http.StatusBadRequest, "Érvénytelen óraszám")
 		return
 	}

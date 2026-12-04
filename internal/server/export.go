@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,7 +49,12 @@ var basisHU = map[string]string{
 }
 
 // csvSafe neutralises spreadsheet formula injection in text cells.
+var negHours = regexp.MustCompile(`^-\d+(,\d+)? óra$`)
+
 func csvSafe(s string) string {
+	if negHours.MatchString(s) {
+		return s
+	}
 	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
 		return "'" + s
 	}
@@ -68,6 +74,14 @@ func materialsText(ms []store.MaterialUse) string {
 	return strings.Join(parts, ", ")
 }
 
+// entryMaterials prefers the Anyagok text as it was typed or imported.
+func entryMaterials(e store.Entry) string {
+	if e.MaterialsText != "" {
+		return e.MaterialsText
+	}
+	return materialsText(e.Materials)
+}
+
 func otText(min int) string { return hoursHU(min) + " óra" }
 
 type exportRow struct {
@@ -78,9 +92,10 @@ type exportRow struct {
 }
 
 // layoutSheet builds the sheet in the layout of the real Excel: columns
-// Dátum | Elvégzett munka | Anyagok | Túlóra, grouped by project. Each project
-// starts with a header row (name, status, ordered materials) and ends with a
-// blank row. With several users a fifth column Munkatárs is appended.
+// Dátum | Elvégzett munka | Anyagok | Túlóra | ESZKÖZLISTA, grouped by project.
+// Each project starts with a header row (name, status, ordered materials or the
+// imported materials note, project tools) and ends with a blank row. With
+// several users a sixth column Munkatárs is appended.
 func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64) (xlsx.Sheet, error) {
 	projects, err := s.st.ListProjects()
 	if err != nil {
@@ -115,14 +130,14 @@ func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64)
 			ot := ""
 			switch {
 			case d.Override.OvertimeMin != nil:
-				if e.ID == firstID && *d.Override.OvertimeMin > 0 {
+				if e.ID == firstID && *d.Override.OvertimeMin != 0 {
 					ot = otText(*d.Override.OvertimeMin)
 				}
 			case e.OvertimeMin != nil:
-				if *e.OvertimeMin > 0 {
+				if *e.OvertimeMin != 0 {
 					ot = otText(*e.OvertimeMin)
 				}
-			case d.EntryOTMin == nil && e.ID == firstID && d.Result.OvertimeMin != nil && *d.Result.OvertimeMin > 0:
+			case d.EntryOTMin == nil && e.ID == firstID && d.Result.OvertimeMin != nil && *d.Result.OvertimeMin != 0:
 				ot = otText(*d.Result.OvertimeMin)
 			}
 			rows[e.ProjectID] = append(rows[e.ProjectID], exportRow{date: t, user: d.User, entry: e, ot: ot})
@@ -136,8 +151,8 @@ func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64)
 		return strings.ToLower(byID[ids[i]].Name) < strings.ToLower(byID[ids[j]].Name)
 	})
 
-	head := []xlsx.Cell{xlsx.S("Dátum", xlsx.Header), xlsx.S("Elvégzett munka", xlsx.Header), xlsx.S("Anyagok", xlsx.Header), xlsx.S("Túlóra", xlsx.Header)}
-	widths := []float64{14, 70, 45, 11}
+	head := []xlsx.Cell{xlsx.S("Dátum", xlsx.Header), xlsx.S("Elvégzett munka", xlsx.Header), xlsx.S("Anyagok", xlsx.Header), xlsx.S("Túlóra", xlsx.Header), xlsx.S("ESZKÖZLISTA", xlsx.Header)}
+	widths := []float64{14, 70, 45, 11, 40}
 	if withUser {
 		head = append(head, xlsx.S("Munkatárs", xlsx.Header))
 		widths = append(widths, 20)
@@ -145,7 +160,11 @@ func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64)
 	sh := xlsx.Sheet{Name: "Munkalap", Widths: widths, FreezeRows: 1, Rows: [][]xlsx.Cell{head}}
 	for _, id := range ids {
 		p := byID[id]
-		hdr := []xlsx.Cell{xlsx.S(p.Name, xlsx.ProjectName), xlsx.S(p.Status, xlsx.ProjectStatus), xlsx.S(strings.Join(ordered[id], ", "), xlsx.ProjectNote), xlsx.S("", xlsx.ProjectNote)}
+		note := strings.Join(ordered[id], ", ")
+		if note == "" {
+			note = p.MaterialsNote
+		}
+		hdr := []xlsx.Cell{xlsx.S(p.Name, xlsx.ProjectName), xlsx.S(p.Status, xlsx.ProjectStatus), xlsx.S(note, xlsx.ProjectNote), xlsx.S("", xlsx.ProjectNote), xlsx.S(p.Tools, xlsx.ProjectNote)}
 		if withUser {
 			hdr = append(hdr, xlsx.S("", xlsx.ProjectNote))
 		}
@@ -158,7 +177,7 @@ func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64)
 			return rs[i].entry.ID < rs[j].entry.ID
 		})
 		for _, r := range rs {
-			row := []xlsx.Cell{xlsx.D(r.date, xlsx.Date), xlsx.S(r.entry.Description, xlsx.Wrap), xlsx.S(materialsText(r.entry.Materials), xlsx.Wrap), xlsx.S(r.ot, xlsx.Overtime)}
+			row := []xlsx.Cell{xlsx.D(r.date, xlsx.Date), xlsx.S(r.entry.Description, xlsx.Wrap), xlsx.S(entryMaterials(r.entry), xlsx.Wrap), xlsx.S(r.ot, xlsx.Overtime), xlsx.S(r.entry.Tools, xlsx.Wrap)}
 			if withUser {
 				row = append(row, xlsx.S(r.user, xlsx.Muted))
 			}
@@ -330,7 +349,7 @@ func sheetText(sh xlsx.Sheet) [][]string {
 }
 
 func (s *Server) flatRows(p *exportParams) [][]string {
-	rows := [][]string{{"Dátum", "Nap", "Munkatárs", "Nap része", "Projekt", "Leírás", "Anyag", "Bejegyzés túlóra (óra)", "Napi túlóra (óra)", "Napi munkaidő (óra)", "Számítás módja"}}
+	rows := [][]string{{"Dátum", "Nap", "Munkatárs", "Nap része", "Projekt", "Leírás", "Anyag", "Eszközlista", "Bejegyzés túlóra (óra)", "Napi túlóra (óra)", "Napi munkaidő (óra)", "Számítás módja"}}
 	for _, d := range p.days {
 		first := true
 		for _, e := range d.Entries {
@@ -343,7 +362,7 @@ func (s *Server) flatRows(p *exportParams) [][]string {
 				first = false
 			}
 			rows = append(rows, []string{d.Date, d.Weekday, csvSafe(d.User), e.DayPart, csvSafe(e.Project), csvSafe(e.Description),
-				csvSafe(materialsText(e.Materials)), hoursPtr(e.OvertimeMin), dayOT, dayWork, basis})
+				csvSafe(entryMaterials(e)), csvSafe(e.Tools), hoursPtr(e.OvertimeMin), dayOT, dayWork, basis})
 		}
 	}
 	return rows

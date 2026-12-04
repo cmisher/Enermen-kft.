@@ -130,6 +130,17 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migráció: %w", err)
 	}
+	for _, c := range [][3]string{
+		{"projects", "materials_note", "TEXT NOT NULL DEFAULT ''"},
+		{"projects", "tools", "TEXT NOT NULL DEFAULT ''"},
+		{"entries", "tools", "TEXT NOT NULL DEFAULT ''"},
+		{"entries", "materials_text", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := addColumnIfMissing(db, c[0], c[1], c[2]); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migráció: %w", err)
+		}
+	}
 	return &Store{DB: db}, nil
 }
 

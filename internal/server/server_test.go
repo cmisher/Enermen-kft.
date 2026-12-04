@@ -235,6 +235,7 @@ func TestExportMatchesRealSheetLayout(t *testing.T) {
 		save = append(save, map[string]any{"project_id": pid, "site_line": bm["site_line"], "date": bm["date"], "day_part": bm["day_part"],
 			"description": bm["description"], "overtime_min": bm["overtime_min"], "materials": bm["materials"], "raw": bm["raw"]})
 	}
+	save[1]["tools"] = "akkus fúró"
 	if code, m, _ := c.do("POST", "/api/entries", map[string]any{"blocks": save}); code != 201 {
 		t.Fatalf("save %d %v", code, m)
 	}
@@ -244,10 +245,10 @@ func TestExportMatchesRealSheetLayout(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(strings.TrimPrefix(string(csv), "\xEF\xBB\xBF")), "\n")
 	want := []string{
-		"Dátum;Elvégzett munka;Anyagok;Túlóra",
-		"Karakás Csaba;kész;4db kötődoboz, 40db wago;",
-		"2026.01.14.;Padló körök bekötése;;",
-		"2026.01.15.;Hőszív. bekötése;8db wago, 1db slim relé;1,5 óra",
+		"Dátum;Elvégzett munka;Anyagok;Túlóra;ESZKÖZLISTA",
+		"Karakás Csaba;kész;4db kötődoboz, 40db wago;;",
+		"2026.01.14.;Padló körök bekötése;;;",
+		"2026.01.15.;Hőszív. bekötése;8db wago, 1db slim relé;1,5 óra;akkus fúró",
 	}
 	for i, w := range want {
 		if i >= len(lines) || strings.TrimSpace(lines[i]) != w {

@@ -167,6 +167,9 @@ type saveBlock struct {
 	OvertimeMin *int                `json:"overtime_min"`
 	Materials   []store.MaterialUse `json:"materials"`
 	Raw         string              `json:"raw"`
+	// MaterialsText and Tools are free text; nil on update keeps the stored value.
+	MaterialsText *string `json:"materials_text"`
+	Tools         *string `json:"tools"`
 }
 
 func cleanEntry(b *saveBlock) error {
@@ -181,7 +184,7 @@ func cleanEntry(b *saveBlock) error {
 	if b.Description == "" {
 		return errors.New("a leírás nem lehet üres")
 	}
-	if b.OvertimeMin != nil && (*b.OvertimeMin < 0 || *b.OvertimeMin > 24*60) {
+	if b.OvertimeMin != nil && (*b.OvertimeMin < -24*60 || *b.OvertimeMin > 24*60) {
 		return errors.New("érvénytelen túlóra")
 	}
 	mats := make([]store.MaterialUse, 0, len(b.Materials))
@@ -197,7 +200,22 @@ func cleanEntry(b *saveBlock) error {
 		mats = append(mats, m)
 	}
 	b.Materials = mats
+	if b.MaterialsText != nil {
+		t := cleanText(*b.MaterialsText)
+		b.MaterialsText = &t
+	}
+	if b.Tools != nil {
+		t := cleanText(*b.Tools)
+		b.Tools = &t
+	}
 	return nil
+}
+
+func strVal(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func (s *Server) handleSaveEntries(w http.ResponseWriter, r *http.Request) {
@@ -253,6 +271,7 @@ func (s *Server) handleSaveEntries(w http.ResponseWriter, r *http.Request) {
 			id, err := store.InsertEntry(tx, store.EntryInput{
 				AuthorID: me.ID, Date: b.Date, DayPart: b.DayPart, ProjectID: pid, Description: b.Description,
 				OvertimeMin: b.OvertimeMin, SiteLine: b.SiteLine, RawBlock: b.Raw, Materials: b.Materials,
+				MaterialsText: strVal(b.MaterialsText), Tools: strVal(b.Tools),
 			})
 			if err != nil {
 				return err
@@ -364,9 +383,17 @@ func (s *Server) handleUpdateEntry(w http.ResponseWriter, r *http.Request) {
 	if b.ProjectID == 0 {
 		b.ProjectID = e.ProjectID
 	}
+	mt, tl := e.MaterialsText, e.Tools
+	if b.MaterialsText != nil {
+		mt = *b.MaterialsText
+	}
+	if b.Tools != nil {
+		tl = *b.Tools
+	}
 	err := s.st.Tx(r.Context(), func(tx *storeTx) error {
 		return store.UpdateEntry(tx, e.ID, store.EntryInput{Date: b.Date, DayPart: b.DayPart, ProjectID: b.ProjectID,
-			Description: b.Description, OvertimeMin: b.OvertimeMin, Materials: b.Materials})
+			Description: b.Description, OvertimeMin: b.OvertimeMin, Materials: b.Materials,
+			MaterialsText: mt, Tools: tl})
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

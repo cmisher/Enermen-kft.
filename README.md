@@ -62,9 +62,10 @@ Rules (deterministic, no LLM involved):
 
 - A **site line** is a text line directly followed (blank lines skipped) by a **date line** `yyyy.mm.dd.` (also `-`, `/`; optional `de.`/`du.`; then the description). A date line without a site line inherits the previous block's site.
 - `túlóra N` or `túlóra N óra` attaches to the block above, also after a blank line. Decimal comma is fine.
+- `eszköz: akkus fúró, létra` (also `eszközök:`, `eszközlista:`) attaches free-text tools to the block above. It is not material stock.
 - `anyag: 3db ds18b20, 5m kábel` attaches to the block above. Units are normalised (`db`, `m`, `kg`, ...). A missing unit means `db` with a warning, a missing quantity skips the item with a warning.
 - No dates at all: blank-line separated groups, first line is the site, the date picker value is used.
-- Rows pasted from Excel (tab separated: date, work, materials, `1,5 óra`) and the pasted header row are understood.
+- Rows pasted from Excel (tab separated: date, work, materials, `1,5 óra`, tools) and the pasted header row are understood.
 - The preview shows every block before saving: project match (exact alias, fuzzy match flagged for confirmation, or "new project"), editable fields, material balance after this use, and the day's overtime result. Ctrl+Enter saves. Saving teaches the site line as an alias of the chosen project.
 
 ## Materials
@@ -86,15 +87,37 @@ Rules: a normal day is 8 hours. Weekends and public holidays count entirely as o
 
 Month tab: Excel (`/api/export.xlsx`) and CSV (`/api/export.csv`), filtered by `month=YYYY-MM` or `from`/`to`, `user=me|all|<id>`, `project=<id>`.
 
-The first sheet follows the real work sheet: columns **Dátum | Elvégzett munka | Anyagok | Túlóra**. Each project starts with a header row (project name, status, ordered materials), followed by its dated rows, and a blank row. Overtime sits on the first row of the person-day (`1,5 óra`), or on the entry itself when it was typed per block. With `user=all` a fifth column **Munkatárs** is added. Extra sheets: *Napi összesítő* (per-day hours, overtime, rest, calculation basis and explanation) and *Anyagmérleg*.
+The first sheet follows the real work sheet: columns **Dátum | Elvégzett munka | Anyagok | Túlóra | ESZKÖZLISTA**. Each project starts with a header row (project name, status, ordered materials or the imported materials note, project tools), followed by its dated rows, and a blank row. Overtime sits on the first row of the person-day (`1,5 óra`), or on the entry itself when it was typed per block. With `user=all` a sixth column **Munkatárs** is added. Extra sheets: *Napi összesítő* (per-day hours, overtime, rest, calculation basis and explanation) and *Anyagmérleg*.
 
 CSV: UTF-8 with BOM, `;` separated. `kind=days` gives the day summary, `kind=flat` a flat entry table.
+
+## Import of the old Excel
+
+Import tab (or `POST /api/import` with `{text, dry_run, structured_materials}`). Paste the sheet or upload a TSV/CSV file; the export of this app (`;` CSV with BOM) re-imports too. A dry run shows what would happen and saves nothing; only then confirm.
+
+Reading rules (deterministic, nothing is guessed silently):
+
+- A row whose first cell is not a date is a **project header**: project name, status (free text, e.g. `kész`), project-level materials text, tools. Projects are matched by exact alias, otherwise created (a similar existing project is only mentioned).
+- A row with a date (`2026.04.01`, `2026.04.01.`) is an **entry**: description, materials text, overtime, tools. A `Projektnév - ` prefix of the description is stripped when it matches the current project.
+- A row with only the ESZKÖZLISTA cell filled extends the previous entry's tools (or the project's tools if no entry exists yet).
+- Overtime cells: `1,5 óra`, `2 óra`, `30 perc`, `1 óra 15 perc`, `4ó`, `szombat 2,5ó`, a bare `1,5` (hours, with a note). A leading `-` or `--` means time taken off (negative overtime is kept as typed). Hours-only cells found in the **Anyagok** column (`4ó`) are read as overtime when the Túlóra cell is empty, with a warning. `-` means empty.
+- The Anyagok text is stored **verbatim** and exported back unchanged. With the option "structured materials" cells that read fully as `qty [unit] name` (no further numbers in the name, e.g. `1 slim relé`) are also stored as material uses, all-or-nothing per cell; default is off because historical sheets have no orders and would flood the balance with `nincs rendelés` flags.
+- Skipped with the raw row shown: month-only dates (`2026.10`), dated rows with nothing in them, rows with no date and no project (`Csaba u + szaladgálás`), invalid dates, and overtime written on a project header row (no day to attach it to).
+- A date that breaks the ascending order of its neighbours is flagged (typically a typo like 2026 for 2025); it is imported as typed.
+- Re-importing is safe: an entry with the same person, project, date and description is counted as a duplicate and skipped. Admins can import for another user with `?user_id=`.
+
+The user's real sheet is not part of the repo. `ENERMEN_REAL_TSV=/path/sheet.tsv go test -v -run TestRealSheet ./internal/importer` prints the plan summary for it.
+
+## LLM fallback
+
+Parsing and import are deterministic and need no LLM. A Cursor-routed LLM is **not** available as an API for a self-hosted server, so a server-side fallback would need either (a) nothing: keep the warnings and fix by hand, optionally with a Cursor Agent run by the user on a pasted text, or (b) an external LLM API with a key stored on the VPS (for example OpenAI). Option (b) is deferred as an optional later add-on; it would only propose a structured block for the preview, never save by itself.
 
 ## Layout
 
 ```
 main.go                    commands: serve, adduser, passwd, backup
-internal/parser            Hungarian block parser, materials, folding/matching helpers
+internal/parser            Hungarian block parser, materials, duration cells, folding/matching helpers
+internal/importer          real-sheet (TSV/CSV) import plan
 internal/overtime          rest rules, punch pairing, holidays, day resolution
 internal/store             SQLite schema and queries
 internal/server            HTTP API, auth, export
@@ -104,7 +127,7 @@ web/static                 UI (index.html, app.js, style.css, logo), embedded in
 
 ## Not done yet
 
-- LLM fallback for blocks the parser cannot read (the parser is deterministic and warns instead).
+- LLM fallback for blocks the parser cannot read (see above; the parser is deterministic and warns instead).
 - Confirmation of the open assumptions: holidays as weekends, bridge/moved days, Dec 24.
-- Importing the old Excel history. Brand-template styling beyond the built-in colours.
+- Brand-template styling beyond the built-in colours. Reading `.xlsx` files directly (paste or save as TSV/CSV for now).
 - Password reset by e-mail; admin recovery is via `passwd` on the server.

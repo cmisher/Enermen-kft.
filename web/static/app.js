@@ -60,13 +60,13 @@ function fmtHours(m) {
   if (m === null || m === undefined) return "";
   return (Math.round(m / 60 * 100) / 100).toString().replace(".", ",");
 }
-function parseHours(s) {
+function parseHours(s, allowNegative) {
   s = (s || "").trim().replace(",", ".");
   if (s === "") return null;
   const t = s.match(/^(\d+):(\d{1,2})$/);
   if (t) return parseInt(t[1], 10) * 60 + parseInt(t[2], 10);
   const f = parseFloat(s);
-  if (isNaN(f) || f < 0 || f > 24) return NaN;
+  if (isNaN(f) || f > 24 || f < (allowNegative ? -24 : 0)) return NaN;
   return Math.round(f * 60);
 }
 function fmtQty(q) { return String(Math.round(q * 1000) / 1000).replace(".", ","); }
@@ -129,7 +129,7 @@ function loginView() {
 
 const TABS = [
   ["naplo", "Napló"], ["honap", "Hónap"], ["anyag", "Anyag"], ["munkaido", "Munkaidő"],
-  ["projektek", "Projektek"], ["beallitasok", "Beállítások"],
+  ["projektek", "Projektek"], ["import", "Import"], ["beallitasok", "Beállítások"],
 ];
 
 function shell() {
@@ -145,7 +145,7 @@ function shell() {
 
 function renderTab() {
   const main = document.getElementById("main");
-  const views = { naplo: viewNaplo, honap: viewHonap, anyag: viewAnyag, munkaido: viewMunkaido, projektek: viewProjektek, beallitasok: viewBeallitasok };
+  const views = { naplo: viewNaplo, honap: viewHonap, anyag: viewAnyag, munkaido: viewMunkaido, projektek: viewProjektek, import: viewImport, beallitasok: viewBeallitasok };
   main.replaceChildren(h("p", { class: "muted" }, "Betöltés…"));
   views[state.tab](main).catch((ex) => main.replaceChildren(msg("err", ex.message)));
 }
@@ -171,12 +171,16 @@ function blockEditor(block, opts) {
   const warnBox = block.warnings && block.warnings.length ? block.warnings.map((w) => msg("warn", w)) : [];
   const otInput = h("input", { type: "text", inputmode: "decimal", placeholder: "pl. 1,5", value: block.overtime_min != null ? fmtHours(block.overtime_min) : "", "aria-label": "Túlóra (óra)" });
   otInput.addEventListener("input", () => {
-    const v = parseHours(otInput.value);
+    const v = parseHours(otInput.value, true);
     block.overtime_min = v === null || isNaN(v) ? null : v;
     otInput.style.borderColor = isNaN(v) ? "var(--red)" : "";
   });
   const desc = h("textarea", { class: "desc", "aria-label": "Elvégzett munka" }, block.description || "");
   desc.addEventListener("input", () => { block.description = desc.value; });
+  const tools = h("input", { type: "text", placeholder: "pl. akkus fúró, létra", value: block.tools || "", "aria-label": "Eszközlista" });
+  tools.addEventListener("input", () => { block.tools = tools.value; });
+  const matText = block.materials_text ? h("input", { type: "text", value: block.materials_text, "aria-label": "Anyagok szövegesen" }) : null;
+  if (matText) matText.addEventListener("input", () => { block.materials_text = matText.value; });
   const date = h("input", { type: "date", value: block.date, "aria-label": "Dátum" });
   date.addEventListener("change", () => { block.date = date.value; });
   const part = h("select", { "aria-label": "Nap része" },
@@ -234,6 +238,8 @@ function blockEditor(block, opts) {
       h("label", { style: "max-width:8rem" }, "Túlóra (óra)", otInput)),
     h("label", { class: "small muted", style: "display:block;margin-top:.5rem" }, "Elvégzett munka", desc),
     h("div", { style: "margin-top:.4rem" }, h("div", { class: "small muted" }, "Anyag"), matBox, addMat),
+    matText ? h("label", { class: "small muted", style: "display:block;margin-top:.4rem" }, "Anyagok szövegesen (importált, az exportban ez szerepel)", matText) : null,
+    h("label", { class: "small muted", style: "display:block;margin-top:.4rem" }, "Eszközlista (szabad szöveg)", tools),
     dayline,
     opts.extra || null);
 }
@@ -245,6 +251,8 @@ function blockPayload(b) {
     description: b.description || "", overtime_min: b.overtime_min == null ? null : b.overtime_min,
     materials: (b.materials || []).filter((m) => m.name.trim()).map((m) => ({ name: m.name, qty: m.qty, unit: m.unit || "db" })),
     raw: b.raw || b.raw_block || "",
+    tools: b.tools || "",
+    materials_text: b.materials_text === undefined ? null : b.materials_text,
   };
 }
 
@@ -350,6 +358,8 @@ function entryRow(e, refresh) {
           h("div", {}, h("strong", {}, `${dateHu(e.date)}${e.day_part ? " " + e.day_part + "." : ""}`), " ", h("span", { class: "pill" }, e.project), " ", e.author !== state.user.display_name ? h("span", { class: "muted small" }, e.author) : null),
           h("div", { style: "white-space:pre-wrap" }, e.description),
           mats ? h("div", { class: "small muted" }, "Anyag: " + mats) : null,
+          e.materials_text ? h("div", { class: "small muted" }, "Anyagok (szöveg): " + e.materials_text) : null,
+          e.tools ? h("div", { class: "small muted" }, "Eszközök: " + e.tools) : null,
           e.overtime_min != null ? h("div", { class: "small", style: "color:var(--red)" }, "Túlóra: " + fmtHours(e.overtime_min).replace(/^$/, "0") + " óra") : null),
         (e.author_id === state.user.id || state.user.is_admin) ? h("div", { class: "row" },
           h("button", { class: "btn small ghost", onclick: edit }, "Szerkesztés"),
@@ -583,14 +593,17 @@ async function viewProjektek(main) {
       const client = h("input", { type: "text", value: p.client, placeholder: "Ügyfél" });
       const addr = h("input", { type: "text", value: p.address, placeholder: "Cím" });
       const status = h("input", { type: "text", value: p.status, placeholder: "Állapot (pl. kész)" });
+      const mnote = h("input", { type: "text", value: p.materials_note || "", placeholder: "Anyagok a projekt sorában (az importból)" });
+      const ptools = h("input", { type: "text", value: p.tools || "", placeholder: "Projekt eszközlista" });
       const aliases = h("input", { type: "text", value: (p.aliases || []).filter((a) => a !== p.name).join("; "), placeholder: "Aliasok, pontosvesszővel" });
       const e = h("div");
       return h("div", { class: "card" }, h("div", { class: "row" }, h("label", { class: "grow" }, "Név", name), h("label", { class: "grow" }, "Ügyfél", client), h("label", { class: "grow" }, "Cím", addr)),
         h("div", { class: "row", style: "margin-top:.5rem" }, h("label", { class: "grow" }, "Állapot (az Excel exportban a projekt sorában)", status), h("label", { class: "grow" }, "Aliasok (a helyszín sor ezekkel egyezik)", aliases),
           h("button", { class: "btn small", onclick: async () => {
-            try { await api("PUT", "/projects/" + p.id, { name: name.value, client: client.value, address: addr.value, status: status.value, aliases: aliases.value.split(";").map((s) => s.trim()).filter(Boolean) }); await loadProjects(); e.replaceChildren(msg("ok", "Mentve")); }
+            try { await api("PUT", "/projects/" + p.id, { name: name.value, client: client.value, address: addr.value, status: status.value, materials_note: mnote.value, tools: ptools.value, aliases: aliases.value.split(";").map((s) => s.trim()).filter(Boolean) }); await loadProjects(); e.replaceChildren(msg("ok", "Mentve")); }
             catch (ex) { e.replaceChildren(msg("err", ex.message)); }
-          } }, "Mentés")), e);
+          } }, "Mentés")),
+        h("div", { class: "row", style: "margin-top:.5rem" }, h("label", { class: "grow" }, "Anyagok megjegyzés (export fejlécsor)", mnote), h("label", { class: "grow" }, "Eszközlista (export fejlécsor)", ptools)), e);
     });
     const nn = h("input", { type: "text", placeholder: "Új projekt neve" });
     const ne = h("div");
@@ -601,6 +614,51 @@ async function viewProjektek(main) {
       list.length ? list : h("p", { class: "muted" }, "Még nincs projekt."));
   };
   draw();
+}
+
+// ---------- Import ----------
+async function viewImport(main) {
+  const ta = h("textarea", { class: "desc", style: "min-height:12rem;font-family:monospace;font-size:.85rem", placeholder: "Illeszd be az Excel táblát (Dátum, Elvégzett munka, Anyagok, Túlóra, ESZKÖZLISTA) vagy tölts fel TSV/CSV fájlt", "aria-label": "Import szöveg" });
+  const file = h("input", { type: "file", accept: ".tsv,.csv,.txt,text/tab-separated-values,text/csv,text/plain", "aria-label": "Fájl" });
+  const structured = h("input", { type: "checkbox" });
+  const out = h("div");
+  file.addEventListener("change", async () => {
+    if (file.files[0]) ta.value = await file.files[0].text();
+  });
+  const run = async (dry) => {
+    if (!ta.value.trim()) { out.replaceChildren(msg("err", "Nincs mit importálni")); return; }
+    if (!dry && !confirm("Biztosan importálod a bejegyzéseket?")) return;
+    out.replaceChildren(h("p", { class: "muted" }, "Feldolgozás…"));
+    try {
+      const rep = await api("POST", "/import", { text: ta.value, dry_run: dry, structured_materials: structured.checked });
+      draw(rep);
+    } catch (ex) { out.replaceChildren(msg("err", ex.message)); }
+  };
+  const draw = (rep) => {
+    const s = rep.stats;
+    const projects = (rep.projects || []);
+    out.replaceChildren(
+      msg(rep.dry_run ? "warn" : "ok", (rep.dry_run ? "Próba (még nem mentett semmit): " : "Importálva: ") +
+        `${s.entries} bejegyzés, ${s.projects} projekt (${s.new_projects} új), ${s.duplicates} már megvolt, ${s.skipped} kihagyott sor, ${s.warnings} figyelmeztetés.`),
+      h("p", { class: "small muted" }, `Túlórás: ${s.with_overtime}, eszközlistás: ${s.with_tools}, szöveges anyag: ${s.with_materials_text}, strukturált anyag: ${s.structured_materials}`),
+      rep.dry_run && s.entries ? h("button", { class: "btn", onclick: () => run(false) }, "Import véglegesítése") : null,
+      (rep.skipped || []).length ? h("div", { class: "card" }, h("h2", {}, "Kihagyott sorok"),
+        h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Sor"), h("th", {}, "Ok"), h("th", {}, "Tartalom"))),
+          h("tbody", {}, rep.skipped.map((k) => h("tr", {}, h("td", {}, k.row), h("td", {}, k.reason), h("td", { class: "small muted" }, k.raw.replaceAll("\t", " | ")))))) ) : null,
+      projects.map((p) => h("div", { class: "card" },
+        h("div", {}, h("strong", {}, p.name), " ", h("span", { class: "pill " + (p.new ? "amber" : "green") }, p.new ? "új projekt" : "meglévő"),
+          p.similar ? h("span", { class: "muted small" }, ` hasonló meglévő: ${p.similar}`) : null,
+          h("span", { class: "muted small" }, ` — ${p.imported} új, ${p.duplicates} duplikált`)),
+        p.status ? h("div", { class: "small muted" }, "Állapot: " + p.status) : null,
+        (p.warnings || []).map((w) => msg("warn", w)))));
+  };
+  main.replaceChildren(
+    h("div", { class: "card accent" }, h("h2", {}, "Régi Excel import"),
+      h("p", { class: "muted small" }, "Projekt blokkok: fejlécsor (projekt neve, állapot, anyagok), alatta dátumos sorok. Először mindig próbaimport fut, semmi nem mentődik, amíg nem véglegesíted. Ugyanaz a bejegyzés (projekt + dátum + leírás) nem kerül be kétszer."),
+      h("label", {}, "Fájl", file), ta,
+      h("label", { style: "flex-direction:row;align-items:center;gap:.5rem;color:var(--text);font-size:.95rem;margin-top:.5rem" }, structured, "Tisztán olvasható anyagokat az anyagegyenlegbe is számoljon (alapból csak szövegként tárolja)"),
+      h("div", { class: "row", style: "margin-top:.5rem" }, h("button", { class: "btn", onclick: () => run(true) }, "Próbaimport"))),
+    out);
 }
 
 // ---------- Beállítások ----------

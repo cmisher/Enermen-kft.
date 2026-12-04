@@ -347,3 +347,51 @@ func TestOriginCheck(t *testing.T) {
 		t.Errorf("cross-origin post = %d", resp.StatusCode)
 	}
 }
+
+func TestImportHistoricalSheet(t *testing.T) {
+	c, st := setup(t)
+	login(c, st, "pista", false)
+	sheet := "Dátum\tElvégzett munka\tAnyagok\tTúlóra\tESZKÖZLISTA\n" +
+		"Karakás Csaba\tkész\t40 wago\t\tprojekt fúró\n" +
+		"2026.01.14.\tKarakás Csaba - Padló körök\t6m 5x1, 5*5 Wago\t1,5 óra\tlétra\n" +
+		"2026.01.15.\tHőszív. bekötése\t1 slim relé\t--1 óra\t\n" +
+		"\t\t\t\twürth fogó\n"
+
+	code, rep, _ := c.do("POST", "/api/import", map[string]any{"text": sheet, "dry_run": true})
+	if code != 200 || rep["stats"].(map[string]any)["entries"].(float64) != 2 {
+		t.Fatalf("dry run = %d %v", code, rep)
+	}
+	_, _, raw := c.do("GET", "/api/entries?from=2026-01-01&to=2026-01-31", nil)
+	if strings.Contains(string(raw), "Padló") {
+		t.Fatalf("dry run saved data: %s", raw)
+	}
+
+	if code, rep, _ = c.do("POST", "/api/import", map[string]any{"text": sheet}); code != 200 {
+		t.Fatalf("import = %d %v", code, rep)
+	}
+	_, _, raw = c.do("GET", "/api/entries?from=2026-01-01&to=2026-01-31", nil)
+	for _, w := range []string{"Padló körök", "6m 5x1, 5*5 Wago", "würth fogó", `"overtime_min":-60`} {
+		if !strings.Contains(string(raw), w) {
+			t.Errorf("entries missing %q: %s", w, raw)
+		}
+	}
+	if strings.Contains(string(raw), `"description":"Karakás Csaba - Padló`) {
+		t.Errorf("project prefix not stripped: %s", raw)
+	}
+
+	_, rep, _ = c.do("POST", "/api/import", map[string]any{"text": sheet})
+	if rep["stats"].(map[string]any)["duplicates"].(float64) != 2 || rep["stats"].(map[string]any)["entries"].(float64) != 0 {
+		t.Errorf("re-import not idempotent: %v", rep["stats"])
+	}
+
+	_, _, csv := c.do("GET", "/api/export.csv?month=2026-01", nil)
+	for _, w := range []string{"Karakás Csaba;kész;40 wago;;projekt fúró", "2026.01.14.;Padló körök;6m 5x1, 5*5 Wago;1,5 óra;létra", "2026.01.15.;Hőszív. bekötése;1 slim relé;-1 óra;würth fogó"} {
+		if !strings.Contains(string(csv), w) {
+			t.Errorf("export missing %q:\n%s", w, csv)
+		}
+	}
+	code, rep, _ = c.do("POST", "/api/import", map[string]any{"text": string(csv)})
+	if code != 200 || rep["stats"].(map[string]any)["duplicates"].(float64) != 2 {
+		t.Errorf("own export did not re-import cleanly: %d %v", code, rep)
+	}
+}

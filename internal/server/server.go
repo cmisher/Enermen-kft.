@@ -87,6 +87,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/projects", s.auth(s.handleCreateProject))
 	m.HandleFunc("PUT /api/projects/{id}", s.auth(s.handleUpdateProject))
 
+	m.HandleFunc("POST /api/import", s.auth(s.handleImport))
 	m.HandleFunc("POST /api/entries/preview", s.auth(s.handlePreview))
 	m.HandleFunc("POST /api/entries", s.auth(s.handleSaveEntries))
 	m.HandleFunc("GET /api/entries", s.auth(s.handleListEntries))
@@ -132,6 +133,11 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	return decodeNoLimit(w, r, v)
+}
+
+// decodeNoLimit decodes JSON from a body the caller has already size-limited.
+func decodeNoLimit(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(v); err != nil {
 		writeErr(w, http.StatusBadRequest, "Érvénytelen kérés: "+err.Error())

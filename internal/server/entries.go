@@ -253,7 +253,7 @@ func (s *Server) handleSaveEntries(w http.ResponseWriter, r *http.Request) {
 				if m != nil && m.Exact {
 					pid = m.ProjectID
 				} else {
-					p, err := store.CreateProject(tx, name, "", "")
+					p, err := store.CreateProject(tx, name, "", "", "")
 					if err != nil {
 						return err
 					}

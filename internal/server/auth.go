@@ -204,11 +204,12 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Name    string `json:"name"`
 		Client  string `json:"client"`
 		Address string `json:"address"`
+		Status  string `json:"status"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
-	p, err := store.CreateProject(s.st.DB, in.Name, in.Client, in.Address)
+	p, err := store.CreateProject(s.st.DB, in.Name, in.Client, in.Address, in.Status)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

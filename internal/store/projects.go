@@ -21,7 +21,7 @@ type Project struct {
 }
 
 // CreateProject creates a project and registers its name as an alias.
-func CreateProject(q Querier, name, client, address string) (*Project, error) {
+func CreateProject(q Querier, name, client, address, status string) (*Project, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, errors.New("a projekt neve kötelező")
@@ -30,13 +30,14 @@ func CreateProject(q Querier, name, client, address string) (*Project, error) {
 	if err := q.QueryRow("SELECT COUNT(*) FROM project_aliases WHERE alias_key=?", parser.Key(name)).Scan(&exists); err == nil && exists > 0 {
 		return nil, errors.New("már van ilyen nevű vagy aliasú projekt")
 	}
-	res, err := q.Exec("INSERT INTO projects(name, client, address, created_at) VALUES(?,?,?,?)", name, strings.TrimSpace(client), strings.TrimSpace(address), now())
+	status = strings.TrimSpace(status)
+	res, err := q.Exec("INSERT INTO projects(name, client, address, status, created_at) VALUES(?,?,?,?,?)", name, strings.TrimSpace(client), strings.TrimSpace(address), status, now())
 	if err != nil {
 		return nil, err
 	}
 	id, _ := res.LastInsertId()
 	AddAlias(q, id, name)
-	return &Project{ID: id, Name: name, Client: client, Address: address, Aliases: []string{name}}, nil
+	return &Project{ID: id, Name: name, Client: client, Address: address, Status: status, Aliases: []string{name}}, nil
 }
 
 // AddAlias registers an alias; an alias already used by any project is ignored.

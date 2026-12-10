@@ -89,7 +89,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 				if m != nil {
 					ip.Similar = m.Name
 				}
-				np, err := store.CreateProject(tx, p.Name, "", "")
+				np, err := store.CreateProject(tx, p.Name, "", "", p.Status)
 				if err != nil {
 					return err
 				}

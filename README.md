@@ -112,6 +112,18 @@ The user's real sheet is not part of the repo. `ENERMEN_REAL_TSV=/path/sheet.tsv
 
 Parsing and import are deterministic and need no LLM. A Cursor-routed LLM is **not** available as an API for a self-hosted server, so a server-side fallback would need either (a) nothing: keep the warnings and fix by hand, optionally with a Cursor Agent run by the user on a pasted text, or (b) an external LLM API with a key stored on the VPS (for example OpenAI). Option (b) is deferred as an optional later add-on; it would only propose a structured block for the preview, never save by itself.
 
+## Napló and Projektek UI
+
+**Napló** is a simple day form: today's date, project search/add, shared project status
+(`Tervben` | `Megrendelve` | `Kivitelezés alatt` | `Kész` plus free text), work-type chips
+(`Beszerelés` / `Beüzemelés` / `Javítás` / `Egyéb`) that fill an empty description, and
+**Elvégzett munka** with optional Web Speech API dictation (`hu-HU`). Multi-block paste stays
+under an advanced disclosure.
+
+**Projektek** merges the old Anyag, Projektek and Import tabs, and adds **Raktár** (company
+warehouse stock). Issuing stock to a project subtracts from the warehouse and creates a
+project material order. Project status is the same field edited from Napló.
+
 ## Layout
 
 ```
@@ -119,8 +131,8 @@ main.go                    commands: serve, adduser, passwd, backup
 internal/parser            Hungarian block parser, materials, duration cells, folding/matching helpers
 internal/importer          real-sheet (TSV/CSV) import plan
 internal/overtime          rest rules, punch pairing, holidays, day resolution
-internal/store             SQLite schema and queries
-internal/server            HTTP API, auth, export
+internal/store             SQLite schema and queries (incl. warehouse_movements)
+internal/server            HTTP API, auth, export, warehouse
 internal/xlsx              minimal dependency-free .xlsx writer
 web/static                 UI (index.html, app.js, style.css, logo), embedded in the binary
 ```

@@ -6,3 +6,7 @@
 *.csv
 .env
 secrets.yaml
+# Google service-account JSON (path via ENERMEN_GOOGLE_CREDENTIALS_FILE)
+*credentials*.json
+google-sa.json
+*-sa.json

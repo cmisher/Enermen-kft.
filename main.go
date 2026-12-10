@@ -15,6 +15,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -112,13 +113,33 @@ func serve(st *store.Store) {
 			log.Printf("Nincs felhasználó. Hozz létre egyet: enermen-munkalap adduser -user NÉV -admin")
 		}
 	}
-	srv := server.New(st, server.Config{
-		Location:     loc,
-		SecureCookie: env("ENERMEN_SECURE_COOKIE", "") == "1" || env("ENERMEN_SECURE_COOKIE", "") == "true",
-		Static:       web.Static(),
-	})
+	sheetGID := int64(0)
+	if g := env("ENERMEN_GOOGLE_SHEET_GID", ""); g != "" {
+		if n, err := strconv.ParseInt(g, 10, 64); err == nil {
+			sheetGID = n
+		} else {
+			log.Fatalf("ENERMEN_GOOGLE_SHEET_GID: %v", err)
+		}
+	}
+	cfg := server.Config{
+		Location:              loc,
+		SecureCookie:          env("ENERMEN_SECURE_COOKIE", "") == "1" || env("ENERMEN_SECURE_COOKIE", "") == "true",
+		Static:                web.Static(),
+		GoogleCredentialsFile: env("ENERMEN_GOOGLE_CREDENTIALS_FILE", ""),
+		GoogleSheetID:         env("ENERMEN_GOOGLE_SHEET_ID", ""),
+		GoogleSheetGID:        sheetGID,
+	}
+	srv := server.New(st, cfg)
 	addr := env("ENERMEN_ADDR", "127.0.0.1:8080")
 	hs := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 2 * time.Minute}
-	log.Printf("Enermen munkalap: http://%s (db: %s, tz: %s)", addr, env("ENERMEN_DB", "data/munkalap.db"), loc)
+	if cfg.GoogleCredentialsFile != "" && cfg.GoogleSheetID != "" {
+		gid := cfg.GoogleSheetGID
+		if gid == 0 {
+			gid = 1515227055
+		}
+		log.Printf("Enermen munkalap: http://%s (db: %s, tz: %s, sheets: %s gid=%d)", addr, env("ENERMEN_DB", "data/munkalap.db"), loc, cfg.GoogleSheetID, gid)
+	} else {
+		log.Printf("Enermen munkalap: http://%s (db: %s, tz: %s)", addr, env("ENERMEN_DB", "data/munkalap.db"), loc)
+	}
 	log.Fatal(hs.ListenAndServe())
 }

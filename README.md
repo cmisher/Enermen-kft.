@@ -31,6 +31,9 @@ ENERMEN_PASSWORD='secret123' ./bin/enermen-munkalap adduser -user geza -name "Ki
 | `ENERMEN_TZ` | `Europe/Budapest` | time zone for dates, weekends, punches |
 | `ENERMEN_SECURE_COOKIE` | off | set to `1` behind HTTPS so the session cookie is `Secure` |
 | `ENERMEN_ADMIN_USER`, `ENERMEN_ADMIN_PASSWORD` | unset | bootstrap admin, used only when the user table is empty |
+| `ENERMEN_GOOGLE_CREDENTIALS_FILE` | unset | path to Google service-account JSON (Sheets push); never commit the file |
+| `ENERMEN_GOOGLE_SHEET_ID` | unset | target spreadsheet ID |
+| `ENERMEN_GOOGLE_SHEET_GID` | `1515227055` | tab gid inside the spreadsheet |
 
 Tests: `go vet ./... && go test ./...`
 
@@ -91,6 +94,10 @@ The first sheet follows the real work sheet: columns **Dátum | Elvégzett munka
 
 CSV: UTF-8 with BOM, `;` separated. `kind=days` gives the day summary, `kind=flat` a flat entry table.
 
+### Google Sheets push
+
+When `ENERMEN_GOOGLE_CREDENTIALS_FILE` and `ENERMEN_GOOGLE_SHEET_ID` are set, the **Hónap** tab shows **Frissítés Google Táblázatba**. It replaces columns A–E of the configured tab (default gid `1515227055`) with the same five-column historical layout as the CSV munkalap export (no Munkatárs column). After saving a Napló entry you can optionally confirm a push for that month. Share the spreadsheet with the service-account email as Editor. Droplet setup: see the project doc `docs/work-log/google-sheets-sync.md`. The JSON key must never be committed.
+
 ## Import of the old Excel
 
 Import tab (or `POST /api/import` with `{text, dry_run, structured_materials}`). Paste the sheet or upload a TSV/CSV file; the export of this app (`;` CSV with BOM) re-imports too. A dry run shows what would happen and saves nothing; only then confirm.
@@ -132,7 +139,8 @@ internal/parser            Hungarian block parser, materials, duration cells, fo
 internal/importer          real-sheet (TSV/CSV) import plan
 internal/overtime          rest rules, punch pairing, holidays, day resolution
 internal/store             SQLite schema and queries (incl. warehouse_movements)
-internal/server            HTTP API, auth, export, warehouse
+internal/server            HTTP API, auth, export, warehouse, Google Sheets push
+internal/gsheets           Google Sheets service-account client
 internal/xlsx              minimal dependency-free .xlsx writer
 web/static                 UI (index.html, app.js, style.css, logo), embedded in the binary
 ```

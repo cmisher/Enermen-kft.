@@ -21,6 +21,15 @@ type Config struct {
 	Location     *time.Location
 	SecureCookie bool
 	Static       fs.FS
+
+	// Google Sheets push (optional). Credentials stay on disk; only the path is configured.
+	GoogleCredentialsFile string
+	GoogleSheetID         string
+	GoogleSheetGID        int64 // spreadsheet tab gid; 0 → 1515227055
+	// SheetSync, when set, replaces the live Google client (tests).
+	SheetSync interface {
+		ReplaceValues(ctx context.Context, rows [][]string) error
+	}
 }
 
 type Server struct {
@@ -29,6 +38,11 @@ type Server struct {
 	mux  *http.ServeMux
 	thr  sync.Mutex
 	fail map[string]*failState
+
+	sheetMu   sync.Mutex
+	sheetSync interface {
+		ReplaceValues(ctx context.Context, rows [][]string) error
+	}
 }
 
 type failState struct {
@@ -119,6 +133,9 @@ func (s *Server) routes() {
 
 	m.HandleFunc("GET /api/export.csv", s.auth(s.handleExportCSV))
 	m.HandleFunc("GET /api/export.xlsx", s.auth(s.handleExportXLSX))
+
+	m.HandleFunc("GET /api/sheets/status", s.auth(s.handleSheetsStatus))
+	m.HandleFunc("POST /api/sheets/push", s.auth(s.handleSheetsPush))
 
 	if s.cfg.Static != nil {
 		m.Handle("GET /", http.FileServer(http.FS(s.cfg.Static)))

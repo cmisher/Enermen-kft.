@@ -85,6 +85,7 @@ const state = {
   punchDate: todayStr(), orderProject: "", balanceProject: "",
   recentEdit: null,
   projektekSub: "lista",
+  sheetsConfigured: null,
   naplo: {
     projectId: 0, projectQuery: "", statusPreset: "", statusExtra: "",
     kinds: new Set(), description: "", materialsText: "", tools: "", overtime: "",
@@ -94,6 +95,34 @@ const state = {
 
 async function loadProjects() { state.projects = (await api("GET", "/projects")) || []; }
 async function loadUsers() { state.users = (await api("GET", "/users")) || []; }
+
+async function sheetsStatus() {
+  if (state.sheetsConfigured != null) return state.sheetsConfigured;
+  try {
+    const st = await api("GET", "/sheets/status");
+    state.sheetsConfigured = !!st.configured;
+  } catch (_) {
+    state.sheetsConfigured = false;
+  }
+  return state.sheetsConfigured;
+}
+
+async function pushSheets(q, noticeEl) {
+  const res = await api("POST", "/sheets/push?" + q, {});
+  const text = `Google Táblázat frissítve (${res.rows} sor, ${res.label}).`;
+  if (noticeEl) noticeEl.append(msg("ok", text));
+  return text;
+}
+
+async function offerSheetsAfterSave(month, noticeEl) {
+  if (!(await sheetsStatus())) return;
+  if (!confirm("Frissíted a Google Táblázatot is?")) return;
+  try {
+    await pushSheets(`month=${month}&user=me`, noticeEl);
+  } catch (ex) {
+    if (noticeEl) noticeEl.append(msg("warn", "Google Táblázat: " + ex.message));
+  }
+}
 
 // ---------- shell ----------
 const app = document.getElementById("app");
@@ -494,6 +523,7 @@ async function viewNaplo(main) {
       state.notice = { text: `${res.entries.length} bejegyzés elmentve.`, warnings: res.warnings };
       resetForm();
       noticeBox.replaceChildren(msg("ok", state.notice.text), (state.notice.warnings || []).map((w) => msg("warn", "Anyagegyenleg: " + w)));
+      await offerSheetsAfterSave(state.entryDate.slice(0, 7), noticeBox);
       await drawRecent();
       searchInput.focus();
     } catch (ex) {
@@ -545,6 +575,7 @@ async function viewNaplo(main) {
       state.entryText = ""; state.preview = null; ta.value = "";
       await loadProjects(); drawPreview();
       noticeBox.replaceChildren(msg("ok", state.notice.text), (state.notice.warnings || []).map((w) => msg("warn", "Anyagegyenleg: " + w)));
+      await offerSheetsAfterSave(state.entryDate.slice(0, 7), noticeBox);
       await drawRecent();
     } catch (ex) { noticeBox.replaceChildren(msg("err", ex.message)); }
     finally { state.saving = false; }
@@ -668,11 +699,20 @@ async function viewHonap(main) {
         h("td", {}, basis ? h("span", { class: "pill " + (r.basis === "unresolved" || r.basis === "hours_needed" ? "amber" : "") }, basis) : null)));
       if (open) rows.push(dayDetail(d, state.monthUser === "me" ? 6 : 7, load));
     }
+    const sheetsBtn = state.sheetsConfigured
+      ? h("button", { class: "btn ghost small", type: "button", onclick: async () => {
+          try {
+            const text = await pushSheets(q);
+            alert(text);
+          } catch (ex) { alert(ex.message); }
+        } }, "Frissítés Google Táblázatba")
+      : null;
     const exp = h("div", { class: "row", style: "margin-top:.6rem" },
       h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.xlsx?${q}` }, "Excel (.xlsx)"),
       h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.csv?${q}` }, "CSV (munkalap)"),
       h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.csv?${q}&kind=days` }, "CSV (napi összesítő)"),
-      h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.csv?${q}&kind=flat` }, "CSV (lapos)"));
+      h("a", { class: "btn ghost small", style: "text-decoration:none", href: `/api/export.csv?${q}&kind=flat` }, "CSV (lapos)"),
+      sheetsBtn);
     body.replaceChildren(totals,
       h("div", { class: "card" }, h("h2", {}, "Napok"), exp,
         h("div", { class: "scroll", style: "margin-top:.6rem" }, h("table", { id: "month-table" },
@@ -680,6 +720,7 @@ async function viewHonap(main) {
           h("tbody", {}, rows)))));
   };
   main.replaceChildren(h("div", { class: "card" }, h("div", { class: "row" }, monthControls(load))), body);
+  await sheetsStatus();
   await load();
 }
 

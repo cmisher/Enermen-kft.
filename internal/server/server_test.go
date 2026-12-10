@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"enermen-munkalap/internal/gsheets"
 	"enermen-munkalap/internal/store"
 )
 
@@ -453,5 +454,72 @@ func TestWarehouseStockAndIssueToProject(t *testing.T) {
 	json.Unmarshal(raw, &mvs)
 	if len(mvs) < 3 {
 		t.Fatalf("movements = %d", len(mvs))
+	}
+}
+
+func TestSheetsPushFiveColLayout(t *testing.T) {
+	c, st := setup(t)
+	mem := &gsheets.MemorySyncer{}
+	// Rebuild server with SheetSync injected.
+	loc, _ := time.LoadLocation("Europe/Budapest")
+	srv := New(st, Config{Location: loc, SheetSync: mem})
+	c.ts.Close()
+	c.ts = httptest.NewServer(srv.Handler())
+	t.Cleanup(c.ts.Close)
+
+	login(c, st, "pista", false)
+	_, p, _ := c.do("POST", "/api/projects", map[string]string{"name": "Karakás Csaba"})
+	pid := int(p["id"].(float64))
+	c.do("PUT", "/api/projects/"+itoa(int64(pid)), map[string]any{"name": "Karakás Csaba", "status": "kész", "aliases": []string{}})
+	if code, _, _ := c.do("POST", "/api/entries", map[string]any{"blocks": []map[string]any{{
+		"site_line": "Karakás Csaba", "project_id": pid, "date": "2026-01-14",
+		"description": "Padló körök bekötése", "tools": "létra",
+	}}}); code != 201 {
+		t.Fatalf("save %d", code)
+	}
+
+	code, stStatus, _ := c.do("GET", "/api/sheets/status", nil)
+	if code != 200 || stStatus["configured"] != true {
+		t.Fatalf("status = %d %v", code, stStatus)
+	}
+	code, res, _ := c.do("POST", "/api/sheets/push?month=2026-01&user=me", map[string]any{})
+	if code != 200 || res["ok"] != true {
+		t.Fatalf("push = %d %v", code, res)
+	}
+	if len(mem.Rows) < 2 {
+		t.Fatalf("rows = %v", mem.Rows)
+	}
+	if got := strings.Join(mem.Rows[0], "|"); got != "Dátum|Elvégzett munka|Anyagok|Túlóra|ESZKÖZLISTA" {
+		t.Errorf("header = %q", got)
+	}
+	for _, row := range mem.Rows {
+		if len(row) > 5 {
+			t.Errorf("row wider than 5: %v", row)
+		}
+	}
+	foundWork := false
+	for _, row := range mem.Rows {
+		if len(row) >= 2 && row[0] == "2026.01.14." && row[1] == "Padló körök bekötése" {
+			foundWork = true
+			if row[4] != "létra" {
+				t.Errorf("tools = %q", row[4])
+			}
+		}
+	}
+	if !foundWork {
+		t.Fatalf("missing dated row: %v", mem.Rows)
+	}
+}
+
+func TestSheetsPushNotConfigured(t *testing.T) {
+	c, st := setup(t)
+	login(c, st, "pista", false)
+	code, m, _ := c.do("GET", "/api/sheets/status", nil)
+	if code != 200 || m["configured"] != false {
+		t.Fatalf("status = %d %v", code, m)
+	}
+	code, m, _ = c.do("POST", "/api/sheets/push?month=2026-01", map[string]any{})
+	if code != 503 {
+		t.Fatalf("push without config = %d %v", code, m)
 	}
 }

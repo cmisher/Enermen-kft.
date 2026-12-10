@@ -87,7 +87,7 @@ Rules: a normal day is 8 hours. Weekends and public holidays count entirely as o
 
 Month tab: Excel (`/api/export.xlsx`) and CSV (`/api/export.csv`), filtered by `month=YYYY-MM` or `from`/`to`, `user=me|all|<id>`, `project=<id>`.
 
-The first sheet follows the real work sheet: columns **Dátum | Elvégzett munka | Anyagok | Túlóra | ESZKÖZLISTA**. Each project starts with a header row (project name, status, ordered materials or the imported materials note, project tools), followed by its dated rows, and a blank row. Overtime sits on the first row of the person-day (`1,5 óra`), or on the entry itself when it was typed per block. With `user=all` a sixth column **Munkatárs** is added. Extra sheets: *Napi összesítő* (per-day hours, overtime, rest, calculation basis and explanation) and *Anyagmérleg*.
+The Munkalap sheet(s) follow the real work sheet: columns **Dátum | Elvégzett munka | Anyagok | Túlóra | ESZKÖZLISTA**. Each project starts with a header row (project name, status, ordered materials or the imported materials note, project tools), followed by its dated rows, and a blank row. Overtime sits on the first row of the person-day (`1,5 óra`), or on the entry itself when it was typed per block. With `user=all`, Excel gets **one Munkalap sheet per person** (sheet name = display name); CSV keeps a sixth **Munkatárs** column because a CSV file cannot hold multiple sheets. Extra sheets: *Napi összesítő* (per-day hours, overtime, rest, calculation basis and explanation) and *Anyagmérleg*.
 
 CSV: UTF-8 with BOM, `;` separated. `kind=days` gives the day summary, `kind=flat` a flat entry table.
 

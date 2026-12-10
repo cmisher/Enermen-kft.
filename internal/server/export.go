@@ -91,12 +91,29 @@ type exportRow struct {
 	ot    string
 }
 
+// statusCell colours project status: kész green, other notes red, empty plain.
+func statusCell(status string) xlsx.Cell {
+	s := strings.TrimSpace(status)
+	if s == "" {
+		return xlsx.S("", xlsx.ProjectNote)
+	}
+	if strings.EqualFold(s, "kész") {
+		return xlsx.S(status, xlsx.ProjectStatus)
+	}
+	return xlsx.S(status, xlsx.ProjectStatusNote)
+}
+
 // layoutSheet builds the sheet in the layout of the real Excel: columns
 // Dátum | Elvégzett munka | Anyagok | Túlóra | ESZKÖZLISTA, grouped by project.
 // Each project starts with a header row (name, status, ordered materials or the
 // imported materials note, project tools) and ends with a blank row. With
-// several users a sixth column Munkatárs is appended.
+// several users a sixth column Munkatárs is appended (CSV only; XLSX uses one
+// sheet per person instead).
 func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64) (xlsx.Sheet, error) {
+	return s.layoutSheetNamed(days, withUser, projectFilter, "Munkalap")
+}
+
+func (s *Server) layoutSheetNamed(days []DayView, withUser bool, projectFilter int64, name string) (xlsx.Sheet, error) {
 	projects, err := s.st.ListProjects()
 	if err != nil {
 		return xlsx.Sheet{}, err
@@ -152,19 +169,22 @@ func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64)
 	})
 
 	head := []xlsx.Cell{xlsx.S("Dátum", xlsx.Header), xlsx.S("Elvégzett munka", xlsx.Header), xlsx.S("Anyagok", xlsx.Header), xlsx.S("Túlóra", xlsx.Header), xlsx.S("ESZKÖZLISTA", xlsx.Header)}
-	widths := []float64{14, 70, 45, 11, 40}
+	widths := []float64{26, 90, 72, 12, 36}
 	if withUser {
 		head = append(head, xlsx.S("Munkatárs", xlsx.Header))
 		widths = append(widths, 20)
 	}
-	sh := xlsx.Sheet{Name: "Munkalap", Widths: widths, FreezeRows: 1, Rows: [][]xlsx.Cell{head}}
+	if name == "" {
+		name = "Munkalap"
+	}
+	sh := xlsx.Sheet{Name: name, Widths: widths, FreezeRows: 1, Rows: [][]xlsx.Cell{head}}
 	for _, id := range ids {
 		p := byID[id]
 		note := strings.Join(ordered[id], ", ")
 		if note == "" {
 			note = p.MaterialsNote
 		}
-		hdr := []xlsx.Cell{xlsx.S(p.Name, xlsx.ProjectName), xlsx.S(p.Status, xlsx.ProjectStatus), xlsx.S(note, xlsx.ProjectNote), xlsx.S("", xlsx.ProjectNote), xlsx.S(p.Tools, xlsx.ProjectNote)}
+		hdr := []xlsx.Cell{xlsx.S(p.Name, xlsx.ProjectName), statusCell(p.Status), xlsx.S(note, xlsx.ProjectNote), xlsx.S("", xlsx.ProjectNote), xlsx.S(p.Tools, xlsx.ProjectNote)}
 		if withUser {
 			hdr = append(hdr, xlsx.S("", xlsx.ProjectNote))
 		}
@@ -186,6 +206,61 @@ func (s *Server) layoutSheet(days []DayView, withUser bool, projectFilter int64)
 		sh.Rows = append(sh.Rows, []xlsx.Cell{})
 	}
 	return sh, nil
+}
+
+// layoutSheets returns one 5-column Munkalap sheet. With several people (all),
+// it returns one sheet per person named after them, matching the real Excel
+// (no person column).
+func (s *Server) layoutSheets(days []DayView, all bool, projectFilter int64) ([]xlsx.Sheet, error) {
+	if !all {
+		sh, err := s.layoutSheetNamed(days, false, projectFilter, "Munkalap")
+		if err != nil {
+			return nil, err
+		}
+		return []xlsx.Sheet{sh}, nil
+	}
+	byUser := map[string][]DayView{}
+	for _, d := range days {
+		byUser[d.User] = append(byUser[d.User], d)
+	}
+	names := make([]string, 0, len(byUser))
+	for n := range byUser {
+		names = append(names, n)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return strings.ToLower(names[i]) < strings.ToLower(names[j])
+	})
+	out := make([]xlsx.Sheet, 0, len(names))
+	for _, n := range names {
+		has := false
+		for _, d := range byUser[n] {
+			for _, e := range d.Entries {
+				if projectFilter == 0 || e.ProjectID == projectFilter {
+					has = true
+					break
+				}
+			}
+			if has {
+				break
+			}
+		}
+		if !has {
+			continue
+		}
+		sh, err := s.layoutSheetNamed(byUser[n], false, projectFilter, n)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	if len(out) == 0 {
+		sh, err := s.layoutSheetNamed(nil, false, projectFilter, "Munkalap")
+		if err != nil {
+			return nil, err
+		}
+		return []xlsx.Sheet{sh}, nil
+	}
+	return out, nil
 }
 
 func hoursCell(p *int) xlsx.Cell {
@@ -368,15 +443,16 @@ func (s *Server) flatRows(p *exportParams) [][]string {
 	return rows
 }
 
-// handleExportXLSX writes a workbook: the real-sheet layout, the per-day
-// summary and the materials balance.
+// handleExportXLSX writes a workbook: the real-sheet layout (one Munkalap sheet
+// per person when exporting everyone), the per-day summary and the materials
+// balance.
 func (s *Server) handleExportXLSX(w http.ResponseWriter, r *http.Request) {
 	p, status, err := s.exportData(r)
 	if err != nil {
 		writeErr(w, status, err.Error())
 		return
 	}
-	layout, err := s.layoutSheet(p.days, p.all, p.project)
+	layouts, err := s.layoutSheets(p.days, p.all, p.project)
 	if err != nil {
 		serverErr(w, err)
 		return
@@ -386,9 +462,10 @@ func (s *Server) handleExportXLSX(w http.ResponseWriter, r *http.Request) {
 		serverErr(w, err)
 		return
 	}
+	sheets := append(layouts, daysSheet(p.days, p.totals), bal)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="munkalap-%s.xlsx"`, p.label))
-	if err := xlsx.Write(w, []xlsx.Sheet{layout, daysSheet(p.days, p.totals), bal}); err != nil {
+	if err := xlsx.Write(w, sheets); err != nil {
 		fmt.Println("xlsx:", err)
 	}
 }

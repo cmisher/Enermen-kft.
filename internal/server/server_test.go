@@ -1,11 +1,13 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -259,6 +261,42 @@ func TestExportMatchesRealSheetLayout(t *testing.T) {
 	if code != 200 || len(x) < 100 || string(x[:2]) != "PK" {
 		t.Errorf("xlsx = %d len %d", code, len(x))
 	}
+	names := xlsxSheetNames(t, x)
+	if len(names) < 3 || names[0] != "Munkalap" || names[len(names)-2] != "Napi összesítő" || names[len(names)-1] != "Anyagmérleg" {
+		t.Errorf("xlsx sheets = %v", names)
+	}
+}
+
+func TestExportXLSXOneSheetPerPerson(t *testing.T) {
+	c, st := setup(t)
+	login(c, st, "anna", false)
+	c.do("POST", "/api/entries", map[string]any{"blocks": []map[string]any{{
+		"new_project": "Anna projekt", "date": "2026-03-01", "description": "anna munka", "tools": "létra",
+	}}})
+	login(c, st, "bela", false)
+	c.do("POST", "/api/entries", map[string]any{"blocks": []map[string]any{{
+		"new_project": "Béla projekt", "date": "2026-03-02", "description": "bela munka",
+	}}})
+	code, _, x := c.do("GET", "/api/export.xlsx?month=2026-03&user=all", nil)
+	if code != 200 || string(x[:2]) != "PK" {
+		t.Fatalf("xlsx = %d", code)
+	}
+	names := xlsxSheetNames(t, x)
+	if len(names) < 4 || names[0] != "anna" || names[1] != "bela" {
+		t.Fatalf("want person sheets first, got %v", names)
+	}
+	if names[len(names)-2] != "Napi összesítő" || names[len(names)-1] != "Anyagmérleg" {
+		t.Errorf("helper sheets = %v", names)
+	}
+	// No sixth Munkatárs column on a person sheet.
+	code, _, csv := c.do("GET", "/api/export.csv?month=2026-03&user=all", nil)
+	if code != 200 || !strings.Contains(string(csv), "Munkatárs") {
+		t.Errorf("CSV all-users still keeps Munkatárs column; got %q", csv[:min(120, len(csv))])
+	}
+	code, _, csv = c.do("GET", "/api/export.csv?month=2026-03&user=me", nil)
+	if code != 200 || strings.Contains(string(csv), "Munkatárs") {
+		t.Errorf("single-user CSV must stay 5 columns: %q", csv)
+	}
 }
 
 func TestUseWithoutOrderIsSavedButFlagged(t *testing.T) {
@@ -454,4 +492,33 @@ func TestWarehouseStockAndIssueToProject(t *testing.T) {
 	if len(mvs) < 3 {
 		t.Fatalf("movements = %d", len(mvs))
 	}
+}
+
+var xlsxSheetNameRE = regexp.MustCompile(`<sheet name="([^"]+)"`)
+
+func xlsxSheetNames(t *testing.T, data []byte) []string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range zr.File {
+		if f.Name != "xl/workbook.xml" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		buf.ReadFrom(rc)
+		rc.Close()
+		var names []string
+		for _, m := range xlsxSheetNameRE.FindAllSubmatch(buf.Bytes(), -1) {
+			names = append(names, string(m[1]))
+		}
+		return names
+	}
+	t.Fatal("workbook.xml missing")
+	return nil
 }

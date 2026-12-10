@@ -99,6 +99,44 @@ tr.detail td { background: #fafcff; }
 
 .punches { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .6rem; margin-bottom: 1rem; }
 
+nav.subtabs { display: flex; gap: .35rem; flex-wrap: wrap; margin-bottom: .8rem; }
+nav.subtabs button {
+  background: var(--blue-soft); color: var(--navy); border: 1px solid var(--line);
+  border-radius: 8px; padding: .45rem .9rem; cursor: pointer; font-weight: 600;
+}
+nav.subtabs button.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+
+.chip-row { display: flex; flex-wrap: wrap; gap: .4rem; }
+.chip {
+  appearance: none; border: 1px solid var(--line); background: #fff; color: var(--text);
+  border-radius: 8px; padding: .4rem .75rem; cursor: pointer; font-weight: 600; font-size: .9rem;
+}
+.chip:hover { border-color: var(--blue); background: var(--blue-soft); }
+.chip.on { background: var(--navy); color: #fff; border-color: var(--navy); }
+.chip.status.on { background: var(--blue); border-color: var(--blue); }
+
+.search-wrap { position: relative; }
+.search-wrap .suggestions {
+  position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 2px);
+  background: #fff; border: 1px solid var(--line); border-radius: 8px;
+  max-height: 14rem; overflow: auto; box-shadow: 0 8px 24px rgba(20,25,107,.12);
+}
+.search-wrap .suggestions button {
+  display: block; width: 100%; text-align: left; background: none; border: 0;
+  padding: .55rem .7rem; cursor: pointer; border-bottom: 1px solid var(--line);
+}
+.search-wrap .suggestions button:hover, .search-wrap .suggestions button.active { background: var(--blue-soft); }
+.search-wrap .suggestions button:last-child { border-bottom: 0; }
+
+.speech-row { display: flex; gap: .5rem; align-items: flex-start; }
+.speech-row textarea { flex: 1; }
+button.btn.mic { min-width: 3rem; padding: .55rem .7rem; }
+button.btn.mic.listening { background: var(--red); animation: pulse-mic 1s ease-in-out infinite; }
+@keyframes pulse-mic { 50% { opacity: .7; } }
+
+details.advanced { margin-top: .8rem; }
+details.advanced > summary { cursor: pointer; color: var(--muted); font-weight: 600; }
+
 .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1rem; background: linear-gradient(160deg, var(--navy) 0%, var(--navy) 55%, var(--blue) 140%); }
 .login-card { background: #fff; border-radius: 14px; padding: 1.5rem; width: 100%; max-width: 380px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
 .login-card .brand { background: var(--logo-bg); border-radius: 10px; padding: .6rem; margin-bottom: 1rem; text-align: center; }

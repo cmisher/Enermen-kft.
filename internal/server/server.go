@@ -107,6 +107,11 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/orders", s.auth(s.handleCreateOrder))
 	m.HandleFunc("DELETE /api/orders/{id}", s.auth(s.handleDeleteOrder))
 
+	m.HandleFunc("GET /api/warehouse", s.auth(s.handleWarehouseBalance))
+	m.HandleFunc("GET /api/warehouse/movements", s.auth(s.handleListWarehouse))
+	m.HandleFunc("POST /api/warehouse", s.auth(s.handleCreateWarehouseMovement))
+	m.HandleFunc("DELETE /api/warehouse/{id}", s.auth(s.handleDeleteWarehouseMovement))
+
 	m.HandleFunc("GET /api/punches", s.auth(s.handlePunches))
 	m.HandleFunc("POST /api/punches", s.auth(s.handleAddPunch))
 	m.HandleFunc("PUT /api/punches/{id}", s.auth(s.handleUpdatePunch))

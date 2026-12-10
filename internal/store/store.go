@@ -112,6 +112,19 @@ CREATE TABLE IF NOT EXISTS holidays (
 	date TEXT PRIMARY KEY,
 	name TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS warehouse_movements (
+	id INTEGER PRIMARY KEY,
+	material_id INTEGER NOT NULL REFERENCES materials(id),
+	qty REAL NOT NULL,
+	unit TEXT NOT NULL,
+	moved_on TEXT NOT NULL,
+	note TEXT NOT NULL DEFAULT '',
+	project_id INTEGER REFERENCES projects(id),
+	created_by INTEGER NOT NULL REFERENCES users(id),
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS warehouse_moved_on ON warehouse_movements(moved_on);
+CREATE INDEX IF NOT EXISTS warehouse_material ON warehouse_movements(material_id);
 `
 
 // Open opens (and migrates) the database at path.

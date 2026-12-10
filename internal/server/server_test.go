@@ -395,3 +395,63 @@ func TestImportHistoricalSheet(t *testing.T) {
 		t.Errorf("own export did not re-import cleanly: %d %v", code, rep)
 	}
 }
+
+func TestWarehouseStockAndIssueToProject(t *testing.T) {
+	c, st := setup(t)
+	login(c, st, "pista", false)
+	_, p, _ := c.do("POST", "/api/projects", map[string]any{"name": "Telephely", "status": "Tervben"})
+	pid := int64(p["id"].(float64))
+	if p["status"] != "Tervben" {
+		t.Fatalf("create status = %v", p["status"])
+	}
+
+	code, m, _ := c.do("POST", "/api/warehouse", map[string]any{"text": "10db ds18b20, 5m kábel", "date": "2026-12-01", "note": "beszerzés"})
+	if code != 201 || m["created"].(float64) != 2 {
+		t.Fatalf("warehouse in = %d %v", code, m)
+	}
+	_, _, raw := c.do("GET", "/api/warehouse", nil)
+	var bal []map[string]any
+	json.Unmarshal(raw, &bal)
+	if len(bal) != 2 {
+		t.Fatalf("balance rows = %d %s", len(bal), raw)
+	}
+
+	code, m, _ = c.do("POST", "/api/warehouse", map[string]any{
+		"text": "3db ds18b20", "date": "2026-12-02", "project_id": pid, "note": "kiadás projektre",
+	})
+	if code != 201 {
+		t.Fatalf("issue = %d %v", code, m)
+	}
+	_, _, raw = c.do("GET", "/api/warehouse", nil)
+	json.Unmarshal(raw, &bal)
+	found := false
+	for _, r := range bal {
+		if r["material"] == "ds18b20" {
+			found = true
+			if r["qty"].(float64) != 7 {
+				t.Errorf("warehouse left = %v", r)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("ds18b20 missing from warehouse")
+	}
+	_, _, raw = c.do("GET", "/api/balance?project="+itoa(pid), nil)
+	json.Unmarshal(raw, &bal)
+	found = false
+	for _, r := range bal {
+		if r["material"] == "ds18b20" && r["ordered"].(float64) == 3 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("project order not created: %s", raw)
+	}
+
+	_, _, raw = c.do("GET", "/api/warehouse/movements", nil)
+	var mvs []map[string]any
+	json.Unmarshal(raw, &mvs)
+	if len(mvs) < 3 {
+		t.Fatalf("movements = %d", len(mvs))
+	}
+}

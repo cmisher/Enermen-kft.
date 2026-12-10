@@ -956,7 +956,7 @@ async function viewRaktar(main) {
               ? h("button", { class: "btn small danger", onclick: async () => {
                 if (confirm("Törlöd ezt a mozgást?")) { await api("DELETE", "/warehouse/" + m.id); loadLists(); }
               } }, "Törlés") : null))))))
-          : h("p", { class: "muted" }, "Nincs mozgás."));
+          : h("p", { class: "muted" }, "Nincs mozgás.")));
   };
 
   const submit = async () => {
